@@ -2,7 +2,7 @@
 
 The design every server built from this template follows. Terms are defined in [GLOSSARY.md](../GLOSSARY.md). Decisions that are hard to reverse have records in [__this-project/decisions/](../__this-project/decisions/). Facts about a specific hosting plan live in its [Host Adapter](../adapters/).
 
-Status: design complete, waiting for sign-off. Nothing has been installed yet.
+Status: signed off by the Owner on 2026-11-27. Work is tracked in spec issues #2 and #13. Nothing has been installed yet.
 
 ## Facts the design rests on
 
@@ -50,4 +50,4 @@ Status: design complete, waiting for sign-off. Nothing has been installed yet.
 
 ## Open
 
-- None. The design interview is complete and is waiting for the Owner's sign-off.
+- None. The design is signed off.
