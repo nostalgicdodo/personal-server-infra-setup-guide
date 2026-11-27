@@ -8,7 +8,7 @@ A template for rented VPS (Virtual Private Server) machines that host personal p
 
 **Bucket**:
 One isolated unit that owns everything for one purpose, with its own capped share of CPU, RAM and disk. Deleting it leaves no trace on the host.
-_Avoid_: Container, box, sandbox, environment, VM
+_Avoid_: Container, instance, box, sandbox, environment, VM. "Storage bucket" always means the Incus object-storage feature, never a Bucket.
 
 **Stopped Bucket**:
 A Bucket that keeps its data but holds no CPU or RAM, so those can go to other Buckets.
