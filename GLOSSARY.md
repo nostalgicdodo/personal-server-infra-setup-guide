@@ -18,6 +18,14 @@ _Avoid_: Paused, suspended, off
 The one Bucket allowed to reach outside itself and operate on the host and on other Buckets. It is where AI agents that manage the server run.
 _Avoid_: Admin bucket, root bucket, control panel
 
+**Edge Bucket**:
+The one Bucket that receives web traffic from the internet and passes each request to the Bucket that serves it.
+_Avoid_: Proxy bucket, gateway, NGINX bucket
+
+**Shared Service Bucket**:
+A Bucket whose service other Buckets use over the network instead of running their own copy. The Edge Bucket is one.
+_Avoid_: Common bucket, tool bucket
+
 ### Host
 
 **Host**:
@@ -29,5 +37,5 @@ The short, written list of things allowed to live on the Host outside any Bucket
 _Avoid_: Global install, base layer
 
 **Factory Reset**:
-Reinstalling the Host OS from the hosting provider's panel. It is the last resort when the Host itself is in doubt.
+Reinstalling the Host OS from the hosting provider's panel, which erases the whole disk. It is the last resort when the Host itself is in doubt.
 _Avoid_: Wipe, rebuild

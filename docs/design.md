@@ -9,6 +9,7 @@ Status: in progress. Nothing has been installed on the server yet.
 - Server: Hostinger KVM 8, with 8 vCPU (virtual CPUs), 32 GB RAM, 400 GB disk and 32 TB monthly transfer. Source: [VPSBenchmarks](https://www.vpsbenchmarks.com/hosters/hostinger/plans/kvm-8).
 - Hostinger turns off nested virtualization. Source: [Hostinger support](https://www.hostinger.com/support/?p=431).
 - The desktop client is macOS 12 Monterey. The current Tailscale Mac app needs macOS 13 or later. Source: [Tailscale docs](https://tailscale.com/docs/install/mac.md).
+- Hostinger's hPanel Reinstall wipes all data and the snapshot, but keeps backups. Hostinger keeps one snapshot at a time for 20 days and makes weekly automatic backups. Hostinger's API can recreate the VPS with a post-install script of up to 48 KB. Sources: [OS change](https://www.hostinger.com/support/4965922-how-to-change-the-operating-system-of-your-vps-at-hostinger/), [backups](https://www.hostinger.com/support/1583232-how-to-back-up-or-restore-a-vps-server/), [post-install scripts](https://www.hostinger.com/support/11080657-using-post-install-scripts-with-hostinger-api/).
 - OpenCode runs as a password-protected server (`opencode serve`, `OPENCODE_PASSWORD`) that listens only on localhost by default. Source: [OpenCode docs](https://opencode.ai/docs/cli/web).
 
 ## Settled
@@ -18,9 +19,12 @@ Status: in progress. Nothing has been installed on the server yet.
 3. **Reset rules.** Deleting a Bucket leaves nothing behind. The Host keeps only the Host Baseline, which one script installs and one removes. A Factory Reset is the provider's OS reinstall.
 4. **Access for Claude.** adios created a limited user with its own key. Claude sets up the minimum needed: the Host Baseline and the Control Bucket running OpenCode. adios then drives further work from the agent on the server. Claude documents how to revoke its access afterwards.
 5. **Repository.** This repo holds the scripts, glossary and decision records.
+6. **Host OS is NixOS 26.05.** The Host Baseline is declared in `configuration.nix` in this repo. Buckets can still run Ubuntu.
+7. **One Edge Bucket receives web traffic.** Incus forwards Host ports 80 and 443 into it, so no proxy runs on the Host. Incus network ACLs block traffic between Buckets by default. Each app Bucket accepts only the Edge Bucket, on its app port.
+8. **The Edge Bucket runs Caddy.**
+9. **Buckets can be stopped, not archived, for now.** Archiving (`incus export`) comes later, when disk gets tight.
 
 ## Open
 
-- Host OS: keep Ubuntu 26.04 LTS or switch to NixOS.
-- How shared-service Buckets (for example one reverse proxy for all Buckets) receive and route traffic.
+- How Claude bootstraps the server. This cloud environment can't open SSH connections, because only HTTPS on port 443 leaves it.
 - Hardening, Control Bucket powers, remote access from Monterey, preview sharing, teardown.
