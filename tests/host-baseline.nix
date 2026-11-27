@@ -2,8 +2,8 @@
 { pkgs, ... }:
 let
   keys = import "${pkgs.path}/nixos/tests/ssh-keys.nix" pkgs;
-  ramMiB = 2048;
-  diskGiB = 12;
+  ramMiB = 4096;
+  diskGiB = 16;
 in
 {
   name = "host-baseline";
@@ -131,6 +131,7 @@ in
         assert config["limits.memory"] == "256MiB", config
         assert config["limits.processes"] == "300", config
         assert web1["expanded_devices"]["root"]["size"] == "2GiB", web1["expanded_devices"]
+        print(host.succeed("free -m; incus list --all-projects --format csv -c ns"))
         host.wait_until_succeeds("timeout 20 incus exec web1 --project rooms -- true", timeout=180)
         cpus = host.succeed(
             "timeout 20 incus exec web1 --project rooms -- sh -c 'nproc; grep Cpus_allowed_list /proc/self/status' 2>&1"
