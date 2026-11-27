@@ -9,11 +9,12 @@ instance_exists() {
 
 wait_for_room() {
   local name=$1
+  local state
   for _ in $(seq 1 120); do
-    if incus exec "$name" -- systemctl is-system-running --wait >/dev/null 2>&1 \
-      || incus exec "$name" -- systemctl is-system-running 2>/dev/null | grep -q degraded; then
-      return 0
-    fi
+    state=$(incus exec "$name" -- systemctl is-system-running --wait 2>/dev/null || true)
+    case "$state" in
+      running | degraded) return 0 ;;
+    esac
     sleep 2
   done
   echo "Server Room $name did not finish booting" >&2

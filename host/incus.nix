@@ -96,6 +96,11 @@ in
       };
     };
 
+    networking.dhcpcd.denyInterfaces = [
+      "veth*"
+      "incusbr*"
+    ];
+
     networking.firewall.interfaces.incusbr0 = {
       allowedTCPPorts = [
         53
