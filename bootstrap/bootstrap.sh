@@ -20,6 +20,13 @@ wait_for_room() {
   return 1
 }
 
+ensure_api_listener() {
+  if [ "$(incus config get core.https_address)" != "$INCUS_LISTEN" ]; then
+    say "Serving the Incus API on the Server Room bridge only"
+    incus config set core.https_address "$INCUS_LISTEN"
+  fi
+}
+
 ensure_image() {
   if ! incus image info "$ROOM_IMAGE_ALIAS" >/dev/null 2>&1; then
     say "Importing the Server Room image $ROOM_IMAGE_ALIAS"
@@ -63,11 +70,12 @@ ensure_control_access() {
   fi
 
   if ! incus exec control -- incus remote list --format json | jq -e '.host' >/dev/null; then
-    incus exec control -- incus remote add host "$INCUS_API" --accept-certificate --project rooms
+    incus exec control -- incus remote add host "https://$INCUS_LISTEN" --accept-certificate --project rooms
   fi
   incus exec control -- incus remote switch host
 }
 
+ensure_api_listener
 ensure_image
 ensure_infra_room control 2 4GiB
 ensure_infra_room scratchpad 2 4GiB

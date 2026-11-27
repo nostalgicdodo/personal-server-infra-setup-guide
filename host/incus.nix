@@ -29,7 +29,7 @@ let
       ROOM_IMAGE_ROOTFS = roomImage.rootfs;
       INCUS_CLIENT = "${pkgs.incus.client}/bin/incus";
       ROOM_COMMAND = ../control-room/room;
-      INCUS_API = "https://${bridgeAddress}:8443";
+      INCUS_LISTEN = "${bridgeAddress}:8443";
     };
     text = builtins.readFile ../bootstrap/bootstrap.sh;
   };
@@ -46,7 +46,6 @@ in
     virtualisation.incus = {
       enable = true;
       preseed = {
-        config."core.https_address" = "${bridgeAddress}:8443";
         networks = [
           {
             name = "incusbr0";
