@@ -64,30 +64,29 @@ in
             config.size = "${toString cfg.poolGiB}GiB";
           }
         ];
-        profiles = [
-          {
-            name = "default";
-            devices = {
-              eth0 = {
-                name = "eth0";
-                network = "incusbr0";
-                type = "nic";
-              };
-              root = {
-                path = "/";
-                pool = "default";
-                type = "disk";
-              };
+        profiles = map (project: {
+          name = "default";
+          inherit project;
+          devices = {
+            eth0 = {
+              name = "eth0";
+              network = "incusbr0";
+              type = "nic";
             };
-          }
-        ];
+            root = {
+              path = "/";
+              pool = "default";
+              type = "disk";
+            };
+          };
+        }) [ "default" "rooms" ];
         projects = [
           {
             name = "rooms";
             description = "App Server Rooms, managed from the Control Room";
             config = {
               "features.images" = "false";
-              "features.profiles" = "false";
+              "features.profiles" = "true";
               "features.storage.volumes" = "true";
               "restricted" = "true";
               "restricted.containers.nesting" = "allow";
