@@ -131,7 +131,11 @@ in
         assert config["limits.memory"] == "256MiB", config
         assert config["limits.processes"] == "300", config
         assert web1["expanded_devices"]["root"]["size"] == "2GiB", web1["expanded_devices"]
-        host.wait_until_succeeds("incus exec web1 --project rooms -- nproc | grep -qx 1")
+        host.wait_until_succeeds("timeout 20 incus exec web1 --project rooms -- true", timeout=180)
+        cpus = host.succeed(
+            "timeout 20 incus exec web1 --project rooms -- sh -c 'nproc; grep Cpus_allowed_list /proc/self/status' 2>&1"
+        )
+        assert cpus.splitlines()[0] == "1", cpus
 
     with subtest("create always asks for a backup policy and stores the answer"):
         refused = host.fail("incus exec control -- room create web2 < /dev/null 2>&1")
