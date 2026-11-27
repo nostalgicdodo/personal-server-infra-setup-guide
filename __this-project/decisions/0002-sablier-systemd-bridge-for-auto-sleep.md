@@ -1,6 +1,6 @@
 # Auto-Sleep drives Incus through Sablier's systemd provider
 
-Sablier (v1.21, November 2026) has no Incus provider, and its providers are compiled in, so a native one would mean maintaining a fork. Instead, stock Sablier runs in the Control Bucket with its systemd provider. Each sleeping Bucket gets a systemd unit there that wraps `incus start` and `incus stop` against the restricted Incus API. systemd then supplies readiness (the unit stays "activating" until the app's health check passes), drift handling (the unit exits when the Bucket stops by other means) and Shared Service lifecycle (`Requires=` plus `StopWhenUnneeded=yes`).
+Sablier (v1.21, November 2026) has no Incus provider, and its providers are compiled in, so a native one would mean maintaining a fork. Instead, stock Sablier runs in the Control Room with its systemd provider. Each sleeping Server Room gets a systemd unit there that wraps `incus start` and `incus stop` against the restricted Incus API. systemd then supplies readiness (the unit stays "activating" until the app's health check passes), drift handling (the unit exits when the Server Room stops by other means) and Shared Service lifecycle (`Requires=` plus `StopWhenUnneeded=yes`).
 
 ## Considered Options
 
@@ -10,4 +10,4 @@ Sablier (v1.21, November 2026) has no Incus provider, and its providers are comp
 
 ## Consequences
 
-The Control Bucket must use a systemd-based image (Ubuntu or Debian, not Alpine). The unit state is a proxy for the Bucket state, so the units must watch the Bucket rather than trust their own start.
+The Control Room must use a systemd-based image (Ubuntu or Debian, not Alpine). The unit state is a proxy for the Server Room state, so the units must watch the Server Room rather than trust their own start.

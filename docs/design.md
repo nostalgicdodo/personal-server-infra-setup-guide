@@ -17,35 +17,35 @@ Status: design complete, waiting for sign-off. Nothing has been installed yet.
 
 ## Settled
 
-1. **Bucket granularity is not fixed.** Any purpose can get a Bucket: a client, a single site, a personal project or an agent workload. Buckets can be stopped to free CPU and RAM while keeping their data.
-2. **Isolation uses Incus unprivileged system containers.** See [ADR 0001](../__this-project/decisions/0001-incus-system-containers-as-buckets.md).
-3. **Reset rules.** Deleting a Bucket leaves nothing behind. The Host keeps only the Host Baseline, which is declared in one place and removed as one unit. A Factory Reset is the hosting provider's OS reinstall.
+1. **Server Room granularity is not fixed.** Any purpose can get a Server Room: a client, a single site, a personal project or an agent workload. Server Rooms can be stopped to free CPU and RAM while keeping their data.
+2. **Isolation uses Incus unprivileged system containers.** See [ADR 0001](../__this-project/decisions/0001-incus-system-containers-as-server-rooms.md).
+3. **Reset rules.** Deleting a Server Room leaves nothing behind. The Host keeps only the Host Baseline, which is declared in one place and removed as one unit. A Factory Reset is the hosting provider's OS reinstall.
 4. **Agents start from this repo.** An agent setting up a new server reads `AGENTS.md`, picks the matching Host Adapter (or writes a new one), and asks the Owner for anything else it needs: specs, domain, time zone and client OS. Values specific to one server stay on that server in an untracked file and never get committed.
-5. **Host OS is NixOS.** The Host Baseline is declared in `configuration.nix` in this repo. Buckets can still run Ubuntu.
-6. **One Edge Bucket receives web traffic.** Incus forwards Host ports 80 and 443 into it, so no proxy runs on the Host. Incus network ACLs (access control lists) block traffic between Buckets by default. Each app Bucket accepts only the Edge Bucket, on its app port.
-7. **The Edge Bucket runs Caddy.**
-8. **Buckets can be stopped, not archived, for now.** Archiving (`incus export`) comes later, when disk gets tight.
-9. **The Owner runs the bootstrap once.** The Owner runs a script over SSH or from the provider's web console. It sets up the Host Baseline and the Control Bucket, and the agent there carries on from this repo. No credential ever reaches an outside agent.
+5. **Host OS is NixOS.** The Host Baseline is declared in `configuration.nix` in this repo. Server Rooms can still run Ubuntu.
+6. **One Edge Room receives web traffic.** Incus forwards Host ports 80 and 443 into it, so no proxy runs on the Host. Incus network ACLs (access control lists) block traffic between Server Rooms by default. Each app Server Room accepts only the Edge Room, on its app port.
+7. **The Edge Room runs Caddy.**
+8. **Server Rooms can be stopped, not archived, for now.** Archiving (`incus export`) comes later, when disk gets tight.
+9. **The Owner runs the bootstrap once.** The Owner runs a script over SSH or from the provider's web console. It sets up the Host Baseline and the Control Room, and the agent there carries on from this repo. No credential ever reaches an outside agent.
 10. **Storage is one Incus btrfs pool file** of about 75% of the disk.
-11. **Swap.** zram of 25% of RAM (compressed swap in RAM, used first), plus a disk swap file equal to RAM at lower priority. Each Bucket opts in through `limits.memory.swap`.
+11. **Swap.** zram of 25% of RAM (compressed swap in RAM, used first), plus a disk swap file equal to RAM at lower priority. Each Server Room opts in through `limits.memory.swap`.
 12. **Host hardening.** SSH accepts keys only, with root login and password login off. The firewall allows only 22, 80 and 443 in. NixOS upgrades nightly, and reboots at 04:00 Owner time when the kernel changed. No fail2ban.
-13. **The Control Bucket is limited to Buckets.** It holds an Incus client certificate restricted to the Bucket projects, so it can't change the Host. Host changes go through this repo, and the Owner applies them with `nixos-rebuild`.
-14. **The Scratchpad Bucket is separate from the Control Bucket.** It has no powers over other Buckets.
-15. **GitHub access uses a deploy key** generated inside the Control Bucket and scoped to this repo.
+13. **The Control Room is limited to Server Rooms.** It holds an Incus client certificate restricted to the Server Room projects, so it can't change the Host. Host changes go through this repo, and the Owner applies them with `nixos-rebuild`.
+14. **The Scratchpad Room is separate from the Control Room.** It has no powers over other Server Rooms.
+15. **GitHub access uses a deploy key** generated inside the Control Room and scoped to this repo.
 16. **Agents use Claude from Anthropic.**
-17. **The Control Bucket runs OpenCode on a Claude subscription.** OpenCode's "Claude Agent" provider (OpenCode 2.2.3 or later) drives a signed-in Claude Code CLI, so Claude Code is installed there too and works as a fallback.
-18. **The Owner may build a custom OpenCode desktop app for an unsupported desktop OS.** The build runs in the Scratchpad Bucket. It pins the newest Electron that still supports that OS, and the Owner finishes signing and installing it on the desktop.
+17. **The Control Room runs OpenCode on a Claude subscription.** OpenCode's "Claude Agent" provider (OpenCode 2.2.3 or later) drives a signed-in Claude Code CLI, so Claude Code is installed there too and works as a fallback.
+18. **The Owner may build a custom OpenCode desktop app for an unsupported desktop OS.** The build runs in the Scratchpad Room. It pins the newest Electron that still supports that OS, and the Owner finishes signing and installing it on the desktop.
 19. **Preview addresses are `<name>--<project>.previews.<domain>`.** `<name>` is a label or a commit hash. One wildcard DNS record pair covers all of them: `*.previews` A and AAAA. Caddy issues a certificate per name when a Preview is added, and every Preview has a password by default.
-20. **File transfer uses SFTP (SSH File Transfer Protocol)** through an SSH port forward to the target Bucket. No Bucket's SSH port is exposed publicly.
+20. **File transfer uses SFTP (SSH File Transfer Protocol)** through an SSH port forward to the target Server Room. No Server Room's SSH port is exposed publicly.
 21. **Staging Site addresses are `<name>--<project>.stagings.<domain>`.** The wildcard pair is `*.stagings` A and AAAA. A client's own subdomain, pointed at the server with a CNAME record, is used when the client asks.
-22. **Backups are chosen per Bucket.** When creating a Bucket, the agent always asks the Owner for its backup policy. The default it offers is a snapshot before any agent change, nightly snapshots kept 7 days, and the provider's whole-server backup.
-23. **Teardown.** Deleting a Bucket is one documented operation that also removes its Caddy routes and firewall rules. Removing everything is a Factory Reset.
-24. **Auto-Sleep is the default** for every Bucket except the Control, Scratchpad and Edge Buckets.
-25. **Auto-Sleep uses stock Sablier with its systemd provider.** Sablier has no Incus provider as of v1.21 (November 2026). Sablier runs in the Control Bucket. Each sleeping Bucket gets a systemd unit there that wraps `incus start` and `incus stop`, stays "activating" until the app passes its health check, and exits if the Bucket stops by other means. The Edge Bucket's Caddy, through Sablier's Caddy module, may reach only Sablier's port. Password checks run before Sablier, so unauthenticated requests never wake a Bucket. See [ADR 0002](../__this-project/decisions/0002-sablier-systemd-bridge-for-auto-sleep.md).
-26. **Auto-Sleep defaults.** A Bucket sleeps after 41 minutes without requests. Browsers get a "starting" page, and API or webhook Buckets wait for the app instead. Each Bucket can override both.
-27. **Scheduled work never lives in a sleeping Bucket.** An app with background or scheduled jobs is split: only the public-facing part gets Auto-Sleep, and the job runner is a separate always-on Bucket.
+22. **Backups are chosen per Server Room.** When creating a Server Room, the agent always asks the Owner for its backup policy. The default it offers is a snapshot before any agent change, nightly snapshots kept 7 days, and the provider's whole-server backup.
+23. **Teardown.** Deleting a Server Room is one documented operation that also removes its Caddy routes and firewall rules. Removing everything is a Factory Reset.
+24. **Auto-Sleep is the default** for every Server Room except the Control, Scratchpad and Edge Rooms.
+25. **Auto-Sleep uses stock Sablier with its systemd provider.** Sablier has no Incus provider as of v1.21 (November 2026). Sablier runs in the Control Room. Each sleeping Server Room gets a systemd unit there that wraps `incus start` and `incus stop`, stays "activating" until the app passes its health check, and exits if the Server Room stops by other means. The Edge Room's Caddy, through Sablier's Caddy module, may reach only Sablier's port. Password checks run before Sablier, so unauthenticated requests never wake a Server Room. See [ADR 0002](../__this-project/decisions/0002-sablier-systemd-bridge-for-auto-sleep.md).
+26. **Auto-Sleep defaults.** A Server Room sleeps after 41 minutes without requests. Browsers get a "starting" page, and API or webhook Server Rooms wait for the app instead. Each Server Room can override both.
+27. **Scheduled work never lives in a sleeping Server Room.** An app with background or scheduled jobs is split: only the public-facing part gets Auto-Sleep, and the job runner is a separate always-on Server Room.
 28. **Address labels.** `<name>` is at least 3 characters (letters, digits, hyphens), `<project>` uses only letters and digits, and the whole `<name>--<project>` label is at most 63 characters.
-29. **Shared Service Buckets sleep when all their consumers sleep.** Consumer units declare `Requires=` on the shared unit, which is marked `StopWhenUnneeded=yes`. Waking a consumer wakes its Shared Service Buckets first, and systemd stops a Shared Service Bucket once no consumer unit is running. This is part of the first implementation.
+29. **Shared Service Rooms sleep when all their consumers sleep.** Consumer units declare `Requires=` on the shared unit, which is marked `StopWhenUnneeded=yes`. Waking a consumer wakes its Shared Service Rooms first, and systemd stops a Shared Service Room once no consumer unit is running. This is part of the first implementation.
 30. **No Sablier fork.** A native Incus provider is an optional upstream contribution for later.
 
 ## Open
