@@ -1,6 +1,6 @@
 # Personal Server
 
-One rented VPS (Virtual Private Server) that hosts personal projects, client staging sites and AI (artificial intelligence) agents, each kept apart from the others and removable without trace.
+A template for rented VPS (Virtual Private Server) machines that host personal projects, client staging sites and AI (artificial intelligence) agents, each kept apart from the others and removable without trace.
 
 ## Language
 
@@ -15,8 +15,12 @@ A Bucket that keeps its data but holds no CPU or RAM, so those can go to other B
 _Avoid_: Paused, suspended, off
 
 **Control Bucket**:
-The one Bucket allowed to reach outside itself and operate on the host and on other Buckets. It is where AI agents that manage the server run.
+The one Bucket allowed to operate on other Buckets. It is where AI agents that manage the server run.
 _Avoid_: Admin bucket, root bucket, control panel
+
+**Scratchpad Bucket**:
+A stateful Bucket where the Owner installs and tries anything by hand. It has no powers over other Buckets.
+_Avoid_: Playground, sandbox, dev box
 
 **Edge Bucket**:
 The one Bucket that receives web traffic from the internet and passes each request to the Bucket that serves it.
@@ -25,6 +29,16 @@ _Avoid_: Proxy bucket, gateway, NGINX bucket
 **Shared Service Bucket**:
 A Bucket whose service other Buckets use over the network instead of running their own copy. The Edge Bucket is one.
 _Avoid_: Common bucket, tool bucket
+
+### People and places
+
+**Owner**:
+The person a server belongs to and who holds its credentials.
+_Avoid_: Admin, user, operator
+
+**Host Adapter**:
+The written facts about one hosting provider's plan that the design depends on.
+_Avoid_: Provider profile, driver, plugin
 
 ### Host
 
