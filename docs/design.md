@@ -13,7 +13,7 @@ Status: in progress. The design interview is still running.
 - Since February 2026, Anthropic has allowed Claude subscription sign-in only in Claude Code and claude.ai. OpenCode 2.2.3 (30 October 2026) added a "Claude Agent" provider that goes through an installed, signed-in Claude Code CLI, so Pro and Max plans work again. Usage limits still apply. Sources (secondary): [AlternativeTo](https://alternativeto.net/news/2026/2/anthropic-officially-bans-using-subscription-authentication-for-third-party-claude-use), [dealroom](https://dealroom.co/news/168710-opencode-brings-claude-subscriptions-back-ten-months-after-anthropic-shu/), [dayverse](https://dayverse.id/en/articles/opencode-reintroduces-claude-subscription-support/).
 - Electron plans to drop macOS 12 in line with Chromium M151. The 13.0 deployment target landed in the Electron 44 line. Sources: [Electron PR #49697](https://releases.electronjs.org/pr/49697), [PR #52286](https://releases.electronjs.org/pr/52286).
 - macOS code signing for Electron apps works only on macOS. Source: [electron-builder](https://www.electron.build/docs/features/multi-platform-build).
-- DNS (Domain Name System) wildcards are allowed only as the leftmost label, and a wildcard TLS (Transport Layer Security) certificate covers exactly one label. Source: RFC 4592.
+- DNS (Domain Name System) wildcards are allowed only as the leftmost label, and a wildcard TLS (Transport Layer Security) certificate covers exactly one label. Source: RFC 4592. Hostnames allow only letters, digits and hyphens (RFC 1123), and public certificate authorities refuse names with underscores. Labels with hyphens in the third and fourth positions are reserved (RFC 5891).
 
 ## Settled
 
@@ -41,8 +41,11 @@ Status: in progress. The design interview is still running.
 22. **Backups are chosen per Bucket.** When creating a Bucket, the agent always asks the Owner for its backup policy. The default it offers is a snapshot before any agent change, nightly snapshots kept 7 days, and the provider's whole-server backup.
 23. **Teardown.** Deleting a Bucket is one documented operation that also removes its Caddy routes and firewall rules. Removing everything is a Factory Reset.
 24. **Auto-Sleep is the default** for every Bucket except the Control, Scratchpad and Edge Buckets.
+25. **Auto-Sleep uses Sablier with an Incus provider we write.** Sablier has no Incus provider as of v1.21 (November 2026); its Proxmox LXC provider is the model. Sablier runs in the Control Bucket. The Edge Bucket's Caddy, through Sablier's Caddy module, may reach only Sablier's port there. Password checks run before Sablier, so unauthenticated requests never wake a Bucket.
+26. **Auto-Sleep defaults.** A Bucket sleeps after 41 minutes without requests. Browsers get a "starting" page, and API or webhook Buckets wait for the app instead. Each Bucket can override both.
+27. **Scheduled work never lives in a sleeping Bucket.** An app with background or scheduled jobs is split: only the public-facing part gets Auto-Sleep, and the job runner is a separate always-on Bucket.
 
 ## Open
 
-- How Auto-Sleep is implemented, its idle timeout, and which other Buckets stay always on.
-- Slug rules for `<name>-<project>`.
+- Whether Shared Service Buckets sleep when all their consumers sleep.
+- The separator between `<name>` and `<project>` in Preview and Staging Site addresses.
