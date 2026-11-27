@@ -131,10 +131,20 @@ in
         assert config["limits.memory"] == "256MiB", config
         assert config["limits.processes"] == "300", config
         assert web1["expanded_devices"]["root"]["size"] == "2GiB", web1["expanded_devices"]
-        print(host.succeed("free -m; incus list --all-projects --format csv -c ns"))
-        host.wait_until_succeeds("timeout 20 incus exec web1 --project rooms -- true", timeout=180)
+        try:
+            host.wait_until_succeeds("timeout -s KILL 20 incus exec web1 --project rooms -- true", timeout=180)
+        except Exception:
+            print(host.execute(
+                "cat /sys/fs/cgroup/lxc.payload.rooms_web1/pids.current /sys/fs/cgroup/lxc.payload.rooms_web1/pids.events"
+                " /sys/fs/cgroup/lxc.payload.rooms_web1/cpuset.cpus.effective;"
+                " ps -e -o pid,nlwp,stat,args --forest | grep -A60 'lxc monitor.*rooms_web1' | head -80;"
+                " timeout -s KILL 20 incus info web1 --project rooms --show-log | tail -40;"
+                " journalctl -u incus --no-pager | tail -40",
+                timeout=120,
+            )[1])
+            raise
         cpus = host.succeed(
-            "timeout 20 incus exec web1 --project rooms -- sh -c 'nproc; grep Cpus_allowed_list /proc/self/status' 2>&1"
+            "timeout -s KILL 20 incus exec web1 --project rooms -- sh -c 'nproc; grep Cpus_allowed_list /proc/self/status' 2>&1"
         )
         assert cpus.splitlines()[0] == "1", cpus
 
