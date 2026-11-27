@@ -129,7 +129,9 @@ in
         config = web1["config"]
         assert config["limits.cpu"] == "1", config
         assert config["limits.memory"] == "256MiB", config
-        assert config["limits.memory.swap"] == "false", config
+        host.wait_until_succeeds(
+            "incus query /1.0/instances/web1?project=rooms | grep -q '\"limits.memory.swap\": \"false\"'", timeout=60
+        )
         assert config["limits.processes"] == "300", config
         assert web1["expanded_devices"]["root"]["size"] == "2GiB", web1["expanded_devices"]
         host.wait_until_succeeds("incus exec web1 --project rooms -- nproc | grep -qx 1")

@@ -77,7 +77,7 @@ def create(args):
     config = {
         "limits.cpu": str(args.cpu),
         "limits.memory": args.memory,
-        "limits.memory.swap": "true" if args.swap else "false",
+        "user.room.swap": "true" if args.swap else "false",
         "limits.processes": str(args.processes),
         "user.room.sleep": "on" if args.sleep else "off",
         **{f"user.room.backup.{key}": value for key, value in policy.items()},
@@ -114,7 +114,7 @@ def list_rooms(_args):
                 instance["status"],
                 config.get("limits.cpu", "-"),
                 config.get("limits.memory", "-"),
-                config.get("limits.memory.swap", "-"),
+                config.get("user.room.swap", "-"),
                 config.get("limits.processes", "-"),
                 root.get("size", "-"),
                 config.get("user.room.sleep", "-"),

@@ -33,6 +33,9 @@ let
     };
     text = builtins.readFile ../bootstrap/bootstrap.sh;
   };
+  roomSync = pkgs.writers.writePython3Bin "room-sync" {
+    flakeIgnore = [ "E501" ];
+  } (builtins.readFile ./room-sync/room_sync.py);
 in
 {
   options.server.poolGiB = lib.mkOption {
@@ -113,5 +116,18 @@ in
     };
 
     environment.systemPackages = [ bootstrap ];
+
+    systemd.services.room-sync = {
+      description = "Apply Server Room settings requested from the Control Room";
+      after = [ "incus-preseed.service" ];
+      requires = [ "incus.service" ];
+      wantedBy = [ "multi-user.target" ];
+      path = [ config.virtualisation.incus.package ];
+      serviceConfig = {
+        ExecStart = "${roomSync}/bin/room-sync";
+        Restart = "always";
+        RestartSec = 5;
+      };
+    };
   };
 }
