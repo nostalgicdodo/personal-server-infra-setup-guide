@@ -2,7 +2,7 @@
 
 The design every server built from this template follows. Terms are defined in [GLOSSARY.md](../GLOSSARY.md). Decisions that are hard to reverse have records in [adr/](adr/). Facts about a specific hosting plan live in its [Host Adapter](../adapters/).
 
-Status: in progress. The design interview is still running.
+Status: design complete, waiting for sign-off. Nothing has been installed yet.
 
 ## Facts the design rests on
 
@@ -35,17 +35,19 @@ Status: in progress. The design interview is still running.
 16. **Agents use Claude from Anthropic.**
 17. **The Control Bucket runs OpenCode on a Claude subscription.** OpenCode's "Claude Agent" provider (OpenCode 2.2.3 or later) drives a signed-in Claude Code CLI, so Claude Code is installed there too and works as a fallback.
 18. **The Owner may build a custom OpenCode desktop app for an unsupported desktop OS.** The build runs in the Scratchpad Bucket. It pins the newest Electron that still supports that OS, and the Owner finishes signing and installing it on the desktop.
-19. **Preview addresses are `<name>-<project>.previews.<domain>`.** `<name>` is a label or a commit hash. One wildcard DNS record pair covers all of them: `*.previews` A and AAAA. Caddy issues a certificate per name when a Preview is added, and every Preview has a password by default.
+19. **Preview addresses are `<name>--<project>.previews.<domain>`.** `<name>` is a label or a commit hash. One wildcard DNS record pair covers all of them: `*.previews` A and AAAA. Caddy issues a certificate per name when a Preview is added, and every Preview has a password by default.
 20. **File transfer uses SFTP (SSH File Transfer Protocol)** through an SSH port forward to the target Bucket. No Bucket's SSH port is exposed publicly.
-21. **Staging Site addresses are `<name>-<project>.stagings.<domain>`.** The wildcard pair is `*.stagings` A and AAAA. A client's own subdomain, pointed at the server with a CNAME record, is used when the client asks.
+21. **Staging Site addresses are `<name>--<project>.stagings.<domain>`.** The wildcard pair is `*.stagings` A and AAAA. A client's own subdomain, pointed at the server with a CNAME record, is used when the client asks.
 22. **Backups are chosen per Bucket.** When creating a Bucket, the agent always asks the Owner for its backup policy. The default it offers is a snapshot before any agent change, nightly snapshots kept 7 days, and the provider's whole-server backup.
 23. **Teardown.** Deleting a Bucket is one documented operation that also removes its Caddy routes and firewall rules. Removing everything is a Factory Reset.
 24. **Auto-Sleep is the default** for every Bucket except the Control, Scratchpad and Edge Buckets.
 25. **Auto-Sleep uses Sablier with an Incus provider we write.** Sablier has no Incus provider as of v1.21 (November 2026); its Proxmox LXC provider is the model. Sablier runs in the Control Bucket. The Edge Bucket's Caddy, through Sablier's Caddy module, may reach only Sablier's port there. Password checks run before Sablier, so unauthenticated requests never wake a Bucket.
 26. **Auto-Sleep defaults.** A Bucket sleeps after 41 minutes without requests. Browsers get a "starting" page, and API or webhook Buckets wait for the app instead. Each Bucket can override both.
 27. **Scheduled work never lives in a sleeping Bucket.** An app with background or scheduled jobs is split: only the public-facing part gets Auto-Sleep, and the job runner is a separate always-on Bucket.
+28. **Address labels.** `<name>` is at least 3 characters (letters, digits, hyphens), `<project>` uses only letters and digits, and the whole `<name>--<project>` label is at most 63 characters.
+29. **Shared Service Buckets sleep when all their consumers sleep.** Waking any consumer wakes its Shared Service Buckets first, and a Shared Service Bucket stops once none of its consumers is running. This is part of the first implementation.
+30. **The Sablier Incus provider lives in a fork of Sablier**, to be offered upstream. This repo pins the fork's release. Bucket metadata uses Incus `user.sablier.*` config keys.
 
 ## Open
 
-- Whether Shared Service Buckets sleep when all their consumers sleep.
-- The separator between `<name>` and `<project>` in Preview and Staging Site addresses.
+- None. The design interview is complete and is waiting for the Owner's sign-off.
