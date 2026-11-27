@@ -3,6 +3,8 @@ let
   cfg = config.server;
 in
 {
+  imports = [ ./swap.nix ];
+
   options.server = {
     hostName = lib.mkOption {
       type = lib.types.strMatching "[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?";
@@ -74,19 +76,6 @@ in
       openssh.authorizedKeys.keys = cfg.ownerPublicKeys;
     };
     security.sudo.wheelNeedsPassword = false;
-
-    zramSwap = {
-      enable = true;
-      memoryPercent = 25;
-      priority = 100;
-    };
-    swapDevices = [
-      {
-        device = "/var/lib/swapfile";
-        size = cfg.ramMiB;
-        priority = 10;
-      }
-    ];
 
     system.autoUpgrade = {
       enable = true;

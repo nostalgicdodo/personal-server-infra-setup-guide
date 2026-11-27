@@ -8,9 +8,11 @@ in
   name = "host-baseline";
 
   nodes.host =
-    { config, ... }:
+    { config, lib, ... }:
     {
       imports = [ hostBaseline ];
+
+      swapDevices = lib.mkVMOverride (import ../host/swap.nix { inherit config; }).swapDevices;
 
       server = {
         hostName = "host";
