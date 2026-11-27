@@ -10,7 +10,9 @@ Status: in progress. The design interview is still running.
 - OpenCode runs as a password-protected server (`opencode serve`, `OPENCODE_PASSWORD`) that listens only on localhost by default. Source: [OpenCode docs](https://opencode.ai/docs/cli/web).
 - The OpenCode desktop app (Electron-based since 2026) needs macOS 13 or later. Sources: [Homebrew](https://formulae.brew.sh/cask/opencode-desktop), [OpenCode blog](https://dev.to/brendonovich/moving-opencode-desktop-to-electron-4hip).
 - The current Tailscale Mac app needs macOS 13 or later. Source: [Tailscale docs](https://tailscale.com/docs/install/mac.md).
-- Anthropic allows Claude Pro and Max subscriptions only in Claude Code and claude.ai. Other tools such as OpenCode need an Anthropic API key. Sources: [AlternativeTo](https://alternativeto.net/news/2026/2/anthropic-officially-bans-using-subscription-authentication-for-third-party-claude-use), [OpenCode error notes](https://www.developersdigest.tech/errors/opencode/claude-code-credential-only).
+- Since February 2026, Anthropic has allowed Claude subscription sign-in only in Claude Code and claude.ai. OpenCode 2.2.3 (30 October 2026) added a "Claude Agent" provider that goes through an installed, signed-in Claude Code CLI, so Pro and Max plans work again. Usage limits still apply. Sources (secondary): [AlternativeTo](https://alternativeto.net/news/2026/2/anthropic-officially-bans-using-subscription-authentication-for-third-party-claude-use), [dealroom](https://dealroom.co/news/168710-opencode-brings-claude-subscriptions-back-ten-months-after-anthropic-shu/), [dayverse](https://dayverse.id/en/articles/opencode-reintroduces-claude-subscription-support/).
+- Electron plans to drop macOS 12 in line with Chromium M151. The 13.0 deployment target landed in the Electron 44 line. Sources: [Electron PR #49697](https://releases.electronjs.org/pr/49697), [PR #52286](https://releases.electronjs.org/pr/52286).
+- macOS code signing for Electron apps works only on macOS. Source: [electron-builder](https://www.electron.build/docs/features/multi-platform-build).
 - DNS (Domain Name System) wildcards are allowed only as the leftmost label, and a wildcard TLS (Transport Layer Security) certificate covers exactly one label. Source: RFC 4592.
 
 ## Settled
@@ -31,9 +33,13 @@ Status: in progress. The design interview is still running.
 14. **The Scratchpad Bucket is separate from the Control Bucket.** It has no powers over other Buckets.
 15. **GitHub access uses a deploy key** generated inside the Control Bucket and scoped to this repo.
 16. **Agents use Claude from Anthropic.**
+17. **The Control Bucket runs OpenCode on a Claude subscription.** OpenCode's "Claude Agent" provider (OpenCode 2.2.3 or later) drives a signed-in Claude Code CLI, so Claude Code is installed there too and works as a fallback.
+18. **The Owner may build a custom OpenCode desktop app for an unsupported desktop OS.** The build runs in the Scratchpad Bucket. It pins the newest Electron that still supports that OS, and the Owner finishes signing and installing it on the desktop.
+19. **Preview addresses are `<name>.pw.<project>.<domain>`.** Each project needs one wildcard DNS record pair, `*.pw.<project>` A and AAAA. Caddy issues a certificate per name when a Preview is added, and every Preview has a password by default.
+20. **File transfer uses SFTP (SSH File Transfer Protocol)** through an SSH port forward to the target Bucket. No Bucket's SSH port is exposed publicly.
 
 ## Open
 
-- Agent tool: OpenCode with an API key, or Claude Code with a subscription driven from claude.ai.
-- Preview addresses and their TLS certificates.
-- Remote access, client staging domains, teardown.
+- Client staging addresses.
+- Bucket backups.
+- Teardown procedure.

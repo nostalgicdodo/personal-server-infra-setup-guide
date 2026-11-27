@@ -30,6 +30,10 @@ _Avoid_: Proxy bucket, gateway, NGINX bucket
 A Bucket whose service other Buckets use over the network instead of running their own copy. The Edge Bucket is one.
 _Avoid_: Common bucket, tool bucket
 
+**Preview**:
+A password-protected public address for a work-in-progress build of a project, shared with others before release.
+_Avoid_: Staging (that's for clients), demo, tunnel
+
 ### People and places
 
 **Owner**:
