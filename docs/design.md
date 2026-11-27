@@ -36,11 +36,11 @@ Status: in progress. The design interview is still running.
 17. **The Control Bucket runs OpenCode on a Claude subscription.** OpenCode's "Claude Agent" provider (OpenCode 2.2.3 or later) drives a signed-in Claude Code CLI, so Claude Code is installed there too and works as a fallback.
 18. **The Owner may build a custom OpenCode desktop app for an unsupported desktop OS.** The build runs in the Scratchpad Bucket. It pins the newest Electron that still supports that OS, and the Owner finishes signing and installing it on the desktop.
 19. **Preview addresses are `<name>-<project>.previews.<domain>`.** `<name>` is a label or a commit hash. One wildcard DNS record pair covers all of them: `*.previews` A and AAAA. Caddy issues a certificate per name when a Preview is added, and every Preview has a password by default.
+20. **File transfer uses SFTP (SSH File Transfer Protocol)** through an SSH port forward to the target Bucket. No Bucket's SSH port is exposed publicly.
 21. **Staging Site addresses are `<name>-<project>.stagings.<domain>`.** The wildcard pair is `*.stagings` A and AAAA. A client's own subdomain, pointed at the server with a CNAME record, is used when the client asks.
 22. **Backups are chosen per Bucket.** When creating a Bucket, the agent always asks the Owner for its backup policy. The default it offers is a snapshot before any agent change, nightly snapshots kept 7 days, and the provider's whole-server backup.
 23. **Teardown.** Deleting a Bucket is one documented operation that also removes its Caddy routes and firewall rules. Removing everything is a Factory Reset.
 24. **Auto-Sleep is the default** for every Bucket except the Control, Scratchpad and Edge Buckets.
-20. **File transfer uses SFTP (SSH File Transfer Protocol)** through an SSH port forward to the target Bucket. No Bucket's SSH port is exposed publicly.
 
 ## Open
 
