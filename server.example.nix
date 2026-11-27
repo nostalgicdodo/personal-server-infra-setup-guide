@@ -9,8 +9,8 @@
     hostName = "my-server";
     domain = "example.com";
     timeZone = "Etc/UTC";
-    adminUser = "admin";
-    adminPublicKeys = [ "ssh-ed25519 AAAA... owner@desktop" ];
+    ownerUser = "owner";
+    ownerPublicKeys = [ "ssh-ed25519 AAAA... owner@desktop" ];
     ramMiB = 32768;
     diskGiB = 400;
   };

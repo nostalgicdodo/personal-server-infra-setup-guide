@@ -6,7 +6,7 @@ in
   options.server = {
     hostName = lib.mkOption {
       type = lib.types.strMatching "[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?";
-      description = "Host name of this server.";
+      description = "Host name of the Host.";
     };
     domain = lib.mkOption {
       type = lib.types.str;
@@ -15,25 +15,25 @@ in
     };
     timeZone = lib.mkOption {
       type = lib.types.str;
-      example = "Asia/Kolkata";
+      example = "Europe/Berlin";
       description = "Owner's time zone. Nightly upgrades and reboots follow it.";
     };
-    adminUser = lib.mkOption {
+    ownerUser = lib.mkOption {
       type = lib.types.str;
-      default = "admin";
-      description = "Name of the non-root admin user.";
+      default = "owner";
+      description = "Name of the Owner's non-root login on the Host.";
     };
-    adminPublicKeys = lib.mkOption {
+    ownerPublicKeys = lib.mkOption {
       type = lib.types.nonEmptyListOf lib.types.str;
-      description = "SSH public keys allowed to log in as the admin user.";
+      description = "SSH public keys allowed to log in as the Owner's user.";
     };
     ramMiB = lib.mkOption {
       type = lib.types.ints.positive;
-      description = "RAM of this server in MiB. The disk swap file is this size.";
+      description = "RAM of the Host in MiB. The disk swap file is this size.";
     };
     diskGiB = lib.mkOption {
       type = lib.types.ints.positive;
-      description = "Disk size of this server in GiB.";
+      description = "Disk size of the Host in GiB. The Incus storage pool is sized from it.";
     };
     flakePath = lib.mkOption {
       type = lib.types.str;
@@ -66,13 +66,12 @@ in
         80
         443
       ];
-      allowedUDPPorts = [ ];
     };
 
-    users.users.${cfg.adminUser} = {
+    users.users.${cfg.ownerUser} = {
       isNormalUser = true;
       extraGroups = [ "wheel" ];
-      openssh.authorizedKeys.keys = cfg.adminPublicKeys;
+      openssh.authorizedKeys.keys = cfg.ownerPublicKeys;
     };
     security.sudo.wheelNeedsPassword = false;
 
@@ -93,18 +92,25 @@ in
       enable = true;
       flake = "path:${cfg.flakePath}#host";
       flags = [
-        "--override-input"
+        "--update-input"
         "nixpkgs"
-        "https://channels.nixos.org/nixos-26.05/nixexprs.tar.xz"
-        "--no-write-lock-file"
       ];
-      dates = "04:00";
+      dates = "03:00";
       randomizedDelaySec = "0";
-      allowReboot = true;
-      rebootWindow = {
-        lower = "03:59";
-        upper = "06:00";
-      };
+      allowReboot = false;
+    };
+
+    systemd.services.reboot-on-kernel-change = {
+      description = "Reboot if the current system has a different kernel than the booted one";
+      startAt = "04:00";
+      serviceConfig.Type = "oneshot";
+      script = ''
+        booted="$(readlink /run/booted-system/{initrd,kernel,kernel-modules})"
+        current="$(readlink /nix/var/nix/profiles/system/{initrd,kernel,kernel-modules})"
+        if [ "$booted" != "$current" ]; then
+          systemctl reboot
+        fi
+      '';
     };
 
     nix.settings.experimental-features = [

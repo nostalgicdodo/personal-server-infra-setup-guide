@@ -16,7 +16,7 @@
             server.nix not found next to flake.nix.
             Copy server.example.nix to server.nix, fill in this server's values,
             and build with a path flake so the untracked file is visible:
-              nixos-rebuild switch --flake path:/etc/nixos/personal-server#host
+              nixos-rebuild switch --flake path:<this repo>#host
           '';
     in
     {
