@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""Server Room lifecycle command. Runs in the Control Room; Incus is the source of truth."""
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+
+DEFAULT_IMAGE = "ubuntu/26.04"
+NAME_PATTERN = re.compile(r"^[a-z][a-z0-9-]{0,61}[a-z0-9]$")
+DEFAULT_BACKUP = {"before-change": "yes", "nightly-keep-days": "7", "provider": "yes"}
+NO_BACKUP = {"before-change": "no", "nightly-keep-days": "0", "provider": "no"}
+BACKUP_PROMPT = (
+    "Backup policy for {name}?\n"
+    "  Default: snapshot before agent changes, nightly snapshots kept 7 days, provider backup.\n"
+    "  Press Enter for the default, type 'none' for no snapshots, or set\n"
+    "  before-change=yes|no nightly-keep-days=N provider=yes|no\n"
+    "> "
+)
+
+
+class RoomError(Exception):
+    pass
+
+
+def incus(*args, capture=True):
+    result = subprocess.run(["incus", *args], capture_output=capture, text=True)
+    if result.returncode != 0:
+        raise RoomError((result.stderr or "").strip() or f"incus {' '.join(args)} failed")
+    return result.stdout
+
+
+def instances():
+    return json.loads(incus("list", "--format", "json"))
+
+
+def find(name):
+    for instance in instances():
+        if instance["name"] == name:
+            return instance
+    raise RoomError(f"no Server Room named {name}")
+
+
+def parse_backup_answer(answer):
+    answer = answer.strip()
+    if answer in ("", "default"):
+        return dict(DEFAULT_BACKUP)
+    if answer == "none":
+        return dict(NO_BACKUP)
+    policy = dict(DEFAULT_BACKUP)
+    for pair in answer.split():
+        key, sep, value = pair.partition("=")
+        if not sep or key not in policy:
+            raise RoomError(f"unknown backup setting: {pair}")
+        if key == "nightly-keep-days" and not value.isdigit():
+            raise RoomError("nightly-keep-days must be a whole number")
+        if key != "nightly-keep-days" and value not in ("yes", "no"):
+            raise RoomError(f"{key} must be yes or no")
+        policy[key] = value
+    return policy
+
+
+def ask_backup_policy(name):
+    sys.stderr.write(BACKUP_PROMPT.format(name=name))
+    sys.stderr.flush()
+    answer = sys.stdin.readline()
+    if not answer:
+        raise RoomError("a backup policy answer is required; press Enter for the default")
+    return parse_backup_answer(answer)
+
+
+def create(args):
+    if not NAME_PATTERN.match(args.name):
+        raise RoomError("names use lowercase letters, digits and hyphens, start with a letter and are at most 63 characters")
+    policy = ask_backup_policy(args.name)
+    config = {
+        "limits.cpu": str(args.cpu),
+        "limits.memory": args.memory,
+        "limits.memory.swap": "true" if args.swap else "false",
+        "limits.processes": str(args.processes),
+        "user.room.sleep": "on" if args.sleep else "off",
+        **{f"user.room.backup.{key}": value for key, value in policy.items()},
+    }
+    if args.app_port:
+        config["user.room.app-port"] = str(args.app_port)
+    flags = [item for key, value in config.items() for item in ("-c", f"{key}={value}")]
+    incus("launch", args.image, args.name, *flags, "-d", f"root,size={args.disk}", capture=False)
+    print(f"Created {args.name}")
+
+
+def backup_summary(config):
+    if config.get("user.room.backup.before-change") is None:
+        return "-"
+    parts = []
+    if config.get("user.room.backup.before-change") == "yes":
+        parts.append("before-change")
+    days = config.get("user.room.backup.nightly-keep-days", "0")
+    if days != "0":
+        parts.append(f"nightly:{days}d")
+    if config.get("user.room.backup.provider") == "yes":
+        parts.append("provider")
+    return ",".join(parts) or "none"
+
+
+def list_rooms(_args):
+    rows = [("NAME", "STATE", "CPU", "MEMORY", "SWAP", "PROCESSES", "DISK", "SLEEP", "BACKUP")]
+    for instance in sorted(instances(), key=lambda i: i["name"]):
+        config = instance.get("config", {})
+        root = instance.get("expanded_devices", {}).get("root", {})
+        rows.append(
+            (
+                instance["name"],
+                instance["status"],
+                config.get("limits.cpu", "-"),
+                config.get("limits.memory", "-"),
+                config.get("limits.memory.swap", "-"),
+                config.get("limits.processes", "-"),
+                root.get("size", "-"),
+                config.get("user.room.sleep", "-"),
+                backup_summary(config),
+            )
+        )
+    widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
+    for row in rows:
+        print("  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip())
+
+
+def stop(args):
+    find(args.name)
+    incus("stop", args.name)
+    print(f"Stopped {args.name}")
+
+
+def start(args):
+    find(args.name)
+    incus("start", args.name)
+    print(f"Started {args.name}")
+
+
+def delete(args):
+    find(args.name)
+    incus("delete", "--force", args.name)
+    print(f"Deleted {args.name}")
+
+
+def parser():
+    root = argparse.ArgumentParser(prog="room", description="Manage Server Rooms.")
+    commands = root.add_subparsers(dest="command", required=True)
+
+    create_cmd = commands.add_parser("create", help="create a capped Server Room")
+    create_cmd.add_argument("name")
+    create_cmd.add_argument("--cpu", type=int, default=1, help="CPU cores (default 1)")
+    create_cmd.add_argument("--memory", default="1GiB", help="RAM cap (default 1GiB)")
+    create_cmd.add_argument("--swap", action=argparse.BooleanOptionalAction, default=True, help="allow swap (default on)")
+    create_cmd.add_argument("--processes", type=int, default=1000, help="process cap (default 1000)")
+    create_cmd.add_argument("--disk", default="10GiB", help="disk quota (default 10GiB)")
+    create_cmd.add_argument("--image", default=DEFAULT_IMAGE, help=f"image (default {DEFAULT_IMAGE})")
+    create_cmd.add_argument("--app-port", type=int, help="port the app listens on")
+    create_cmd.add_argument("--sleep", action=argparse.BooleanOptionalAction, default=True, help="Auto-Sleep (default on)")
+    create_cmd.set_defaults(func=create)
+
+    commands.add_parser("list", help="list Server Rooms").set_defaults(func=list_rooms)
+    for name, func, text in (
+        ("stop", stop, "stop a Server Room and keep its data"),
+        ("start", start, "start a stopped Server Room"),
+        ("delete", delete, "delete a Server Room and everything it owns"),
+    ):
+        command = commands.add_parser(name, help=text)
+        command.add_argument("name")
+        command.set_defaults(func=func)
+    return root
+
+
+def main():
+    args = parser().parse_args()
+    try:
+        args.func(args)
+    except RoomError as error:
+        print(f"room: {error}", file=sys.stderr)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

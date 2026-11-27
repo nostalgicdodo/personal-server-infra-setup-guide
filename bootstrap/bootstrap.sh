@@ -1,0 +1,76 @@
+# Takes a Host with the Host Baseline applied to the state "Incus initialised,
+# Control Room and Scratchpad Room running". Safe to run again at any point.
+
+say() { printf '==> %s\n' "$*"; }
+
+instance_exists() {
+  incus info "$1" >/dev/null 2>&1
+}
+
+wait_for_room() {
+  local name=$1
+  for _ in $(seq 1 120); do
+    if incus exec "$name" -- systemctl is-system-running --wait >/dev/null 2>&1 \
+      || incus exec "$name" -- systemctl is-system-running 2>/dev/null | grep -q degraded; then
+      return 0
+    fi
+    sleep 2
+  done
+  echo "Server Room $name did not finish booting" >&2
+  return 1
+}
+
+ensure_image() {
+  if ! incus image info "$ROOM_IMAGE_ALIAS" >/dev/null 2>&1; then
+    say "Importing the Server Room image $ROOM_IMAGE_ALIAS"
+    incus image import "$ROOM_IMAGE_METADATA" "$ROOM_IMAGE_ROOTFS" --alias "$ROOM_IMAGE_ALIAS"
+  fi
+}
+
+ensure_infra_room() {
+  local name=$1 cpu=$2 memory=$3
+  if ! instance_exists "$name"; then
+    say "Creating the $name room"
+    incus init "$ROOM_IMAGE_ALIAS" "$name" \
+      -c boot.autostart=true \
+      -c limits.cpu="$cpu" \
+      -c limits.memory="$memory" \
+      -c user.room.sleep=off
+  fi
+  if [ "$(incus list "$name" --format json | jq -r '.[0].status')" != "Running" ]; then
+    incus start "$name"
+  fi
+  wait_for_room "$name"
+}
+
+ensure_control_access() {
+  incus file push "$INCUS_CLIENT" control/usr/local/bin/incus --mode 0755
+  incus file push "$ROOM_COMMAND" control/usr/local/bin/room --mode 0755
+
+  if ! incus exec control -- test -f /root/.config/incus/client.crt; then
+    incus exec control -- incus remote generate-certificate
+  fi
+
+  local cert fingerprint
+  cert=$(mktemp)
+  trap 'rm -f "$cert"' RETURN
+  incus file pull control/root/.config/incus/client.crt "$cert"
+  fingerprint=$(openssl x509 -in "$cert" -noout -fingerprint -sha256 | cut -d= -f2 | tr -d : | tr '[:upper:]' '[:lower:]')
+
+  if ! incus config trust list --format json | jq -e --arg f "$fingerprint" '.[] | select(.fingerprint == $f)' >/dev/null; then
+    say "Trusting the Control Room for the rooms project only"
+    incus config trust add-certificate "$cert" --name control --restricted --projects rooms
+  fi
+
+  if ! incus exec control -- incus remote list --format json | jq -e '.host' >/dev/null; then
+    incus exec control -- incus remote add host "$INCUS_API" --accept-certificate --project rooms
+  fi
+  incus exec control -- incus remote switch host
+}
+
+ensure_image
+ensure_infra_room control 2 4GiB
+ensure_infra_room scratchpad 2 4GiB
+ensure_control_access
+
+say "Done. Take a provider snapshot now, so you have a clean point to return to."

@@ -2,7 +2,8 @@
 { pkgs, ... }:
 let
   keys = import "${pkgs.path}/nixos/tests/ssh-keys.nix" pkgs;
-  ramMiB = 1024;
+  ramMiB = 2048;
+  diskGiB = 12;
 in
 {
   name = "host-baseline";
@@ -21,11 +22,12 @@ in
         ownerUser = "owner";
         ownerPublicKeys = [ keys.snakeOilPublicKey ];
         inherit ramMiB;
-        diskGiB = 4;
+        inherit diskGiB;
       };
 
       virtualisation.memorySize = ramMiB;
-      virtualisation.diskSize = 4096;
+      virtualisation.diskSize = diskGiB * 1024;
+      virtualisation.cores = 2;
 
       users.users.root.openssh.authorizedKeys.keys = [ keys.snakeOilPublicKey ];
       users.users.${config.server.ownerUser}.initialPassword = "correct-horse";
@@ -44,6 +46,7 @@ in
     };
 
   testScript = ''
+    import json
     import re
 
     start_all()
@@ -86,5 +89,98 @@ in
         )
         assert abs(small - mem_total / 4) <= mem_total * 0.01, f"zram {small}, RAM {mem_total}"
         assert abs(large - ${toString ramMiB} * 1024 * 1024) <= 64 * 1024, f"swap file {large}"
+
+    def room_state():
+        rooms = json.loads(host.succeed("incus list --all-projects --format json"))
+        trust = json.loads(host.succeed("incus config trust list --format json"))
+        images = json.loads(host.succeed("incus image list --format json"))
+        return (
+            sorted((r["project"], r["name"], r["status"], json.dumps(r["config"].get("limits.cpu"))) for r in rooms),
+            sorted((t["name"], t["restricted"], tuple(t["projects"] or [])) for t in trust),
+            len(images),
+        )
+
+    def instance(name):
+        return json.loads(host.succeed(f"incus query /1.0/instances/{name}?project=rooms"))
+
+    def room(command):
+        return host.succeed(f"incus exec control -- room {command}")
+
+    with subtest("bootstrap is idempotent"):
+        host.wait_for_unit("incus-preseed.service")
+        host.succeed("server-bootstrap")
+        first = room_state()
+        host.succeed("server-bootstrap")
+        assert room_state() == first, f"{first}\n!=\n{room_state()}"
+
+    with subtest("storage pool is one btrfs file of about 75% of the disk"):
+        pool = json.loads(host.succeed("incus query /1.0/storage-pools/default"))
+        assert pool["driver"] == "btrfs", pool
+        assert pool["config"]["size"] == "${toString (diskGiB * 3 / 4)}GiB", pool["config"]
+        host.succeed(f"test -f {pool['config']['source']}")
+
+    with subtest("create applies CPU, RAM, swap and process caps and a disk quota"):
+        host.succeed(
+            "printf '\\n' | incus exec control -- room create web1"
+            " --cpu 1 --memory 256MiB --no-swap --processes 300 --disk 2GiB --app-port 8080"
+        )
+        web1 = instance("web1")
+        config = web1["config"]
+        assert config["limits.cpu"] == "1", config
+        assert config["limits.memory"] == "256MiB", config
+        assert config["limits.memory.swap"] == "false", config
+        assert config["limits.processes"] == "300", config
+        assert web1["expanded_devices"]["root"]["size"] == "2GiB", web1["expanded_devices"]
+        host.wait_until_succeeds("incus exec web1 --project rooms -- nproc | grep -qx 1")
+
+    with subtest("create always asks for a backup policy and stores the answer"):
+        refused = host.fail("incus exec control -- room create web2 < /dev/null 2>&1")
+        assert "Backup policy for web2" in refused, refused
+        host.fail("incus info web2 --project rooms")
+        host.succeed("echo none | incus exec control -- room create web2 --memory 128MiB --disk 1GiB")
+        assert instance("web1")["config"]["user.room.backup.nightly-keep-days"] == "7"
+        assert instance("web1")["config"]["user.room.backup.before-change"] == "yes"
+        assert instance("web1")["config"]["user.room.backup.provider"] == "yes"
+        assert instance("web2")["config"]["user.room.backup.nightly-keep-days"] == "0"
+        assert instance("web2")["config"]["user.room.backup.before-change"] == "no"
+
+    with subtest("list shows state, caps, sleep policy and backup policy"):
+        listing = room("list")
+        rows = {line.split()[0]: line.split() for line in listing.splitlines()[1:]}
+        assert rows["web1"] == ["web1", "Running", "1", "256MiB", "false", "300", "2GiB", "on", "before-change,nightly:7d,provider"], listing
+        assert rows["web2"][-1] == "none", listing
+
+    with subtest("stop keeps data and frees CPU and RAM; start brings it back"):
+        host.succeed("incus exec web1 --project rooms -- sh -c 'echo kept > /root/marker'")
+        room("stop web1")
+        state = json.loads(host.succeed("incus query /1.0/instances/web1/state?project=rooms"))
+        assert state["status"] == "Stopped" and state["pid"] == 0 and state["processes"] in (0, -1), state
+        room("start web1")
+        host.wait_until_succeeds("incus exec web1 --project rooms -- cat /root/marker | grep -qx kept")
+
+    with subtest("Control Room cannot change the Host or the infrastructure rooms"):
+        host.fail("incus exec control -- incus config set core.https_address :9999")
+        host.fail("incus exec control -- incus launch ubuntu/26.04 priv -c security.privileged=true")
+        host.fail("incus exec control -- incus config device add web2 hostroot disk source=/ path=/mnt/host")
+        host.fail("incus exec control -- incus list --project default")
+        host.fail("incus exec control -- incus delete --force control")
+        host.fail("incus exec control -- incus delete --force --project default scratchpad")
+        host.succeed("incus info control && incus info scratchpad")
+
+    with subtest("delete leaves no instance, snapshot or storage volume behind"):
+        host.succeed("incus snapshot create web1 s0 --project rooms")
+        room("delete web1")
+        names = [i["name"] for i in json.loads(host.succeed("incus list --project rooms --format json"))]
+        assert "web1" not in names, names
+        volumes = json.loads(host.succeed("incus storage volume list default --project rooms --format json"))
+        assert not [v for v in volumes if v["name"].split("/")[0] == "web1"], volumes
+
+    with subtest("Scratchpad Room is always on and has no Incus powers"):
+        scratchpad = json.loads(host.succeed("incus query /1.0/instances/scratchpad"))
+        assert scratchpad["config"]["boot.autostart"] == "true" and scratchpad["status"] == "Running", scratchpad
+        code = host.succeed(
+            "incus exec scratchpad -- curl -sk -o /dev/null -w '%{http_code}' https://10.150.0.1:8443/1.0/instances"
+        )
+        assert code == "403", code
   '';
 }
