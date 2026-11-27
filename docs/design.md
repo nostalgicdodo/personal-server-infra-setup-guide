@@ -1,6 +1,6 @@
 # Server design
 
-The design every server built from this template follows. Terms are defined in [GLOSSARY.md](../GLOSSARY.md). Decisions that are hard to reverse have records in [adr/](adr/). Facts about a specific hosting plan live in its [Host Adapter](../adapters/).
+The design every server built from this template follows. Terms are defined in [GLOSSARY.md](../GLOSSARY.md). Decisions that are hard to reverse have records in [__this-project/decisions/](../__this-project/decisions/). Facts about a specific hosting plan live in its [Host Adapter](../adapters/).
 
 Status: design complete, waiting for sign-off. Nothing has been installed yet.
 
@@ -18,7 +18,7 @@ Status: design complete, waiting for sign-off. Nothing has been installed yet.
 ## Settled
 
 1. **Bucket granularity is not fixed.** Any purpose can get a Bucket: a client, a single site, a personal project or an agent workload. Buckets can be stopped to free CPU and RAM while keeping their data.
-2. **Isolation uses Incus unprivileged system containers.** See [ADR 0001](adr/0001-incus-system-containers-as-buckets.md).
+2. **Isolation uses Incus unprivileged system containers.** See [ADR 0001](../__this-project/decisions/0001-incus-system-containers-as-buckets.md).
 3. **Reset rules.** Deleting a Bucket leaves nothing behind. The Host keeps only the Host Baseline, which is declared in one place and removed as one unit. A Factory Reset is the hosting provider's OS reinstall.
 4. **Agents start from this repo.** An agent setting up a new server reads `AGENTS.md`, picks the matching Host Adapter (or writes a new one), and asks the Owner for anything else it needs: specs, domain, time zone and client OS. Values specific to one server stay on that server in an untracked file and never get committed.
 5. **Host OS is NixOS.** The Host Baseline is declared in `configuration.nix` in this repo. Buckets can still run Ubuntu.
@@ -41,12 +41,12 @@ Status: design complete, waiting for sign-off. Nothing has been installed yet.
 22. **Backups are chosen per Bucket.** When creating a Bucket, the agent always asks the Owner for its backup policy. The default it offers is a snapshot before any agent change, nightly snapshots kept 7 days, and the provider's whole-server backup.
 23. **Teardown.** Deleting a Bucket is one documented operation that also removes its Caddy routes and firewall rules. Removing everything is a Factory Reset.
 24. **Auto-Sleep is the default** for every Bucket except the Control, Scratchpad and Edge Buckets.
-25. **Auto-Sleep uses Sablier with an Incus provider we write.** Sablier has no Incus provider as of v1.21 (November 2026); its Proxmox LXC provider is the model. Sablier runs in the Control Bucket. The Edge Bucket's Caddy, through Sablier's Caddy module, may reach only Sablier's port there. Password checks run before Sablier, so unauthenticated requests never wake a Bucket.
+25. **Auto-Sleep uses stock Sablier with its systemd provider.** Sablier has no Incus provider as of v1.21 (November 2026). Sablier runs in the Control Bucket. Each sleeping Bucket gets a systemd unit there that wraps `incus start` and `incus stop`, stays "activating" until the app passes its health check, and exits if the Bucket stops by other means. The Edge Bucket's Caddy, through Sablier's Caddy module, may reach only Sablier's port. Password checks run before Sablier, so unauthenticated requests never wake a Bucket. See [ADR 0002](../__this-project/decisions/0002-sablier-systemd-bridge-for-auto-sleep.md).
 26. **Auto-Sleep defaults.** A Bucket sleeps after 41 minutes without requests. Browsers get a "starting" page, and API or webhook Buckets wait for the app instead. Each Bucket can override both.
 27. **Scheduled work never lives in a sleeping Bucket.** An app with background or scheduled jobs is split: only the public-facing part gets Auto-Sleep, and the job runner is a separate always-on Bucket.
 28. **Address labels.** `<name>` is at least 3 characters (letters, digits, hyphens), `<project>` uses only letters and digits, and the whole `<name>--<project>` label is at most 63 characters.
-29. **Shared Service Buckets sleep when all their consumers sleep.** Waking any consumer wakes its Shared Service Buckets first, and a Shared Service Bucket stops once none of its consumers is running. This is part of the first implementation.
-30. **The Sablier Incus provider lives in a fork of Sablier**, to be offered upstream. This repo pins the fork's release. Bucket metadata uses Incus `user.sablier.*` config keys.
+29. **Shared Service Buckets sleep when all their consumers sleep.** Consumer units declare `Requires=` on the shared unit, which is marked `StopWhenUnneeded=yes`. Waking a consumer wakes its Shared Service Buckets first, and systemd stops a Shared Service Bucket once no consumer unit is running. This is part of the first implementation.
+30. **No Sablier fork.** A native Incus provider is an optional upstream contribution for later.
 
 ## Open
 
