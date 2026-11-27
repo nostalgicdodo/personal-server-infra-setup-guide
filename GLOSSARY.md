@@ -14,6 +14,10 @@ _Avoid_: Container, box, sandbox, environment, VM
 A Bucket that keeps its data but holds no CPU or RAM, so those can go to other Buckets.
 _Avoid_: Paused, suspended, off
 
+**Auto-Sleep**:
+A Bucket policy: stop the Bucket after a set idle time and start it again on its next incoming request.
+_Avoid_: Scale to zero, hibernate, suspend
+
 **Control Bucket**:
 The one Bucket allowed to operate on other Buckets. It is where AI agents that manage the server run.
 _Avoid_: Admin bucket, root bucket, control panel
@@ -32,7 +36,11 @@ _Avoid_: Common bucket, tool bucket
 
 **Preview**:
 A password-protected public address for a work-in-progress build of a project, shared with others before release.
-_Avoid_: Staging (that's for clients), demo, tunnel
+_Avoid_: Staging, demo, tunnel
+
+**Staging Site**:
+A client's site running on the server for review before it goes to the client's production host.
+_Avoid_: Preview, test site, dev site
 
 ### People and places
 
