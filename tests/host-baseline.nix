@@ -120,18 +120,15 @@ in
         assert pool["config"]["size"] == "${toString (diskGiB * 3 / 4)}GiB", pool["config"]
         host.succeed(f"test -f {pool['config']['source']}")
 
-    with subtest("create applies CPU, RAM, swap and process caps and a disk quota"):
+    with subtest("create applies CPU, RAM and process caps and a disk quota"):
         host.succeed(
             "printf '\\n' | incus exec control -- room create web1"
-            " --cpu 1 --memory 256MiB --no-swap --processes 300 --disk 2GiB --app-port 8080"
+            " --cpu 1 --memory 256MiB --processes 300 --disk 2GiB --app-port 8080"
         )
         web1 = instance("web1")
         config = web1["config"]
         assert config["limits.cpu"] == "1", config
         assert config["limits.memory"] == "256MiB", config
-        host.wait_until_succeeds(
-            "incus query /1.0/instances/web1?project=rooms | grep -q '\"limits.memory.swap\": \"false\"'", timeout=60
-        )
         assert config["limits.processes"] == "300", config
         assert web1["expanded_devices"]["root"]["size"] == "2GiB", web1["expanded_devices"]
         host.wait_until_succeeds("incus exec web1 --project rooms -- nproc | grep -qx 1")
@@ -150,7 +147,7 @@ in
     with subtest("list shows state, caps, sleep policy and backup policy"):
         listing = room("list")
         rows = {line.split()[0]: line.split() for line in listing.splitlines()[1:]}
-        assert rows["web1"] == ["web1", "Running", "1", "256MiB", "false", "300", "2GiB", "on", "before-change,nightly:7d,provider"], listing
+        assert rows["web1"] == ["web1", "Running", "1", "256MiB", "300", "2GiB", "on", "before-change,nightly:7d,provider"], listing
         assert rows["web2"][-1] == "none", listing
 
     with subtest("stop keeps data and frees CPU and RAM; start brings it back"):

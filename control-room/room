@@ -77,7 +77,6 @@ def create(args):
     config = {
         "limits.cpu": str(args.cpu),
         "limits.memory": args.memory,
-        "user.room.swap": "true" if args.swap else "false",
         "limits.processes": str(args.processes),
         "user.room.sleep": "on" if args.sleep else "off",
         **{f"user.room.backup.{key}": value for key, value in policy.items()},
@@ -104,7 +103,7 @@ def backup_summary(config):
 
 
 def list_rooms(_args):
-    rows = [("NAME", "STATE", "CPU", "MEMORY", "SWAP", "PROCESSES", "DISK", "SLEEP", "BACKUP")]
+    rows = [("NAME", "STATE", "CPU", "MEMORY", "PROCESSES", "DISK", "SLEEP", "BACKUP")]
     for instance in sorted(instances(), key=lambda i: i["name"]):
         config = instance.get("config", {})
         root = instance.get("expanded_devices", {}).get("root", {})
@@ -114,7 +113,6 @@ def list_rooms(_args):
                 instance["status"],
                 config.get("limits.cpu", "-"),
                 config.get("limits.memory", "-"),
-                config.get("user.room.swap", "-"),
                 config.get("limits.processes", "-"),
                 root.get("size", "-"),
                 config.get("user.room.sleep", "-"),
@@ -152,7 +150,6 @@ def parser():
     create_cmd.add_argument("name")
     create_cmd.add_argument("--cpu", type=int, default=1, help="CPU cores (default 1)")
     create_cmd.add_argument("--memory", default="1GiB", help="RAM cap (default 1GiB)")
-    create_cmd.add_argument("--swap", action=argparse.BooleanOptionalAction, default=True, help="allow swap (default on)")
     create_cmd.add_argument("--processes", type=int, default=1000, help="process cap (default 1000)")
     create_cmd.add_argument("--disk", default="10GiB", help="disk quota (default 10GiB)")
     create_cmd.add_argument("--image", default=DEFAULT_IMAGE, help=f"image (default {DEFAULT_IMAGE})")
