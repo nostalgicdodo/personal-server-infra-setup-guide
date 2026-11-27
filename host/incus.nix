@@ -28,7 +28,7 @@ let
       ROOM_IMAGE_METADATA = roomImage.metadata;
       ROOM_IMAGE_ROOTFS = roomImage.rootfs;
       INCUS_CLIENT = "${pkgs.incus.client}/bin/incus";
-      ROOM_COMMAND = ../control-room/room;
+      ROOM_COMMAND = "${../control-room/room}";
       INCUS_LISTEN = "${bridgeAddress}:8443";
     };
     text = builtins.readFile ../bootstrap/bootstrap.sh;
