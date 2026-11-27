@@ -7,6 +7,7 @@ let
 in
 {
   name = "host-baseline";
+  globalTimeout = 2400;
 
   nodes.host =
     { config, lib, ... }:

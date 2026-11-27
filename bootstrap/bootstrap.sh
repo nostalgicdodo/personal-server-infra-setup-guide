@@ -54,13 +54,17 @@ ensure_control_access() {
   incus file push "$INCUS_CLIENT" control/usr/local/bin/incus --mode 0755
   incus file push "$ROOM_COMMAND" control/usr/local/bin/room --mode 0755
 
+  incus exec control -- mkdir -p /root/.config/incus/servercerts
   if ! incus exec control -- test -f /root/.config/incus/client.crt; then
-    incus exec control -- incus remote generate-certificate
+    incus exec control -- openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 -nodes \
+      -keyout /root/.config/incus/client.key -out /root/.config/incus/client.crt \
+      -days 3650 -subj /CN=control </dev/null
   fi
 
-  local cert fingerprint
+  local cert remotes fingerprint
   cert=$(mktemp)
-  trap 'rm -f "$cert"' RETURN
+  remotes=$(mktemp)
+  trap 'rm -f "$cert" "$remotes"' RETURN
   incus file pull control/root/.config/incus/client.crt "$cert"
   fingerprint=$(openssl x509 -in "$cert" -noout -fingerprint -sha256 | cut -d= -f2 | tr -d : | tr '[:upper:]' '[:lower:]')
 
@@ -69,10 +73,17 @@ ensure_control_access() {
     incus config trust add-certificate "$cert" --name control --restricted --projects rooms
   fi
 
-  if ! incus exec control -- incus remote list --format json | jq -e '.host' >/dev/null; then
-    incus exec control -- incus remote add host "https://$INCUS_LISTEN" --accept-certificate --project rooms
-  fi
-  incus exec control -- incus remote switch host
+  incus file push /var/lib/incus/server.crt control/root/.config/incus/servercerts/host.crt
+  printf '%s\n' \
+    "default-remote: host" \
+    "remotes:" \
+    "  host:" \
+    "    addr: https://$INCUS_LISTEN" \
+    "    protocol: incus" \
+    "    auth_type: tls" \
+    "    project: rooms" \
+    "    public: false" >"$remotes"
+  incus file push "$remotes" control/root/.config/incus/config.yml
 }
 
 ensure_api_listener
