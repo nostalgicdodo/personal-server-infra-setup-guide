@@ -21,7 +21,7 @@ Status: signed off by the Owner on 2026-11-27. Work is tracked in spec issues #2
 2. **Isolation uses Incus unprivileged system containers.** See [ADR 0001](../__this-project/decisions/0001-incus-system-containers-as-server-rooms.md).
 3. **Reset rules.** Deleting a Server Room leaves nothing behind. The Host keeps only the Host Baseline, which is declared in one place and removed as one unit. A Factory Reset is the hosting provider's OS reinstall.
 4. **Agents start from this repo.** An agent setting up a new server reads `AGENTS.md`, picks the matching Host Adapter (or writes a new one), and asks the Owner for anything else it needs: specs, domain, time zone and client OS. Values specific to one server stay on that server in an untracked file and never get committed.
-5. **Host OS is NixOS.** The Host Baseline is declared in `configuration.nix` in this repo. Server Rooms can still run Ubuntu.
+5. **Host OS is NixOS.** The Host Baseline is declared in `host/baseline.nix` in this repo, with per-server values in an untracked `server.nix`. Server Rooms can still run Ubuntu.
 6. **One Edge Room receives web traffic.** Incus forwards Host ports 80 and 443 into it, so no proxy runs on the Host. Incus network ACLs (access control lists) block traffic between Server Rooms by default. Each app Server Room accepts only the Edge Room, on its app port.
 7. **The Edge Room runs Caddy.**
 8. **Server Rooms can be stopped, not archived, for now.** Archiving (`incus export`) comes later, when disk gets tight.

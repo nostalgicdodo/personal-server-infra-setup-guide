@@ -13,3 +13,8 @@ Specs and tickets live in this repo's GitHub Issues. See `env/agents/issue-track
 ### Domain docs
 
 Single-context: `GLOSSARY.md` at the root, decision records in `__this-project/decisions/`. See `env/agents/domain.md`.
+
+## Host configuration
+
+- `flake.nix` exposes `nixosConfigurations.host`, built from `host/baseline.nix` (the Host Baseline) plus the untracked `server.nix` (this server's values; start from `server.example.nix`). Build it on the Host with `nixos-rebuild switch --flake path:<repo>#host`, because a plain git flake can't see untracked files.
+- The end-to-end NixOS VM test is `tests/host-baseline.nix`. Run it with `nix build .#checks.x86_64-linux.host-baseline` (needs KVM). CI runs it on every push and pull request. Later tickets extend this test rather than adding new test seams.
