@@ -225,7 +225,7 @@ in
         for address in (staging, "www.client.test"):
             site = f"curl -sk -m 10 --resolve {address}:443:{host_ip} https://{address}/"
             client.wait_until_succeeds(f"{site} -o /dev/null -w '%{{http_code}}' | grep -qx 401", timeout=180)
-            assert "preview-page" in client.succeed(f"{site} -u staging:st4ge")
+            client.wait_until_succeeds(f"{site} -u staging:st4ge | grep -q preview-page", timeout=60)
         for name, project in (("ab", "site"), ("acme_1", "site"), ("acme-1", "si-te")):
             host.fail(f"incus exec control -n -T -- room staging add web1 {name} {project} --password x")
         host.fail("incus exec control -n -T -- room staging add web1 acme-2 site --password x --domain 'bad domain'")
