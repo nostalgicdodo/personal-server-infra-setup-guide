@@ -34,11 +34,12 @@ targets=$(jq -c --arg domain "$DOMAIN" '[.[]
       and (.sites | length) > 0)]' <<<"$rooms")
 
 rules=$(jq -c --arg host "$HOST_ADDRESS" --arg edge "$EDGE_ADDRESS" --arg control "$CONTROL_ADDRESS" --arg sablier "$SABLIER_PORT" '{
-  description: "Server Rooms accept only the Host, web traffic to the Edge Room, and the Edge Room on the Sablier port and on app ports with a Preview or Staging Site",
+  description: "Server Rooms accept only the Host, the Control Room, web traffic to the Edge Room, and the Edge Room on the Sablier port and on app ports with a Preview or Staging Site",
   config: {},
   egress: [],
   ingress: ([
       {action: "allow", source: $host, state: "enabled"},
+      {action: "allow", source: $control, state: "enabled"},
       {action: "allow", destination: $edge, protocol: "tcp", destination_port: "80,443", state: "enabled"},
       {action: "allow", source: $edge, destination: $control, protocol: "tcp", destination_port: $sablier, state: "enabled"}
     ]
