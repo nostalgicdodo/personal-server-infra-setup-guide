@@ -3,7 +3,7 @@
 
 say() { printf '==> %s\n' "$*"; }
 
-instance_exists() {
+room_exists() {
   incus info "$1" >/dev/null 2>&1
 }
 
@@ -35,9 +35,9 @@ ensure_image() {
   fi
 }
 
-ensure_infra_room() {
+ensure_service_room() {
   local name=$1 cpu=$2 memory=$3
-  if ! instance_exists "$name"; then
+  if ! room_exists "$name"; then
     say "Creating the $name room"
     incus init "$ROOM_IMAGE_ALIAS" "$name" \
       -c boot.autostart=true \
@@ -89,8 +89,8 @@ ensure_control_access() {
 
 ensure_api_listener
 ensure_image
-ensure_infra_room control 2 4GiB
-ensure_infra_room scratchpad 2 4GiB
+ensure_service_room control 2 4GiB
+ensure_service_room scratchpad 2 4GiB
 ensure_control_access
 
 say "Done. Take a provider snapshot now, so you have a clean point to return to."

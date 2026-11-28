@@ -2,7 +2,7 @@
 
 The design every server built from this template follows. Terms are defined in [GLOSSARY.md](../GLOSSARY.md). Decisions that are hard to reverse have records in [__this-project/decisions/](../__this-project/decisions/). Facts about a specific hosting plan live in its [Host Adapter](../adapters/).
 
-Status: signed off by the Owner on 2026-11-27. Work is tracked in spec issues #2 and #13. Nothing has been installed yet.
+Status: signed off by the Owner on 2026-11-27. Work is tracked in spec issues #2 and #13.
 
 ## Facts the design rests on
 
@@ -27,8 +27,8 @@ Status: signed off by the Owner on 2026-11-27. Work is tracked in spec issues #2
 8. **Server Rooms can be stopped, not archived, for now.** Archiving (`incus export`) comes later, when disk gets tight.
 9. **The Owner runs the bootstrap once.** The Owner runs a script over SSH or from the provider's web console. It sets up the Host Baseline and the Control Room, and the agent there carries on from this repo. No credential ever reaches an outside agent.
 10. **Storage is one Incus btrfs pool file** of about 75% of the disk.
-11. **Swap.** zram of 25% of RAM (compressed swap in RAM, used first), plus a disk swap file equal to RAM at lower priority. Each Server Room opts in through `limits.memory.swap`.
-12. **Host hardening.** SSH accepts keys only, with root login and password login off. The firewall allows only 22, 80 and 443 in. NixOS upgrades nightly, and reboots at 04:00 Owner time when the kernel changed. No fail2ban.
+11. **Swap.** zram of 25% of RAM (compressed swap in RAM, used first), plus a disk swap file equal to RAM at lower priority. Every Server Room may use swap: the restricted `rooms` project forbids `limits.memory.swap`, so a per-room switch is not possible (open question for the Owner).
+12. **Host hardening.** SSH accepts keys only, with root login and password login off. The firewall allows only 22, 80 and 443 in from outside; the internal Incus bridge also gets DNS (Domain Name System), DHCP (Dynamic Host Configuration Protocol) and the Incus API on 8443. NixOS upgrades nightly, and reboots at 04:00 Owner time when the kernel changed. No fail2ban.
 13. **The Control Room is limited to Server Rooms.** It holds an Incus client certificate restricted to the Server Room projects, so it can't change the Host. Host changes go through this repo, and the Owner applies them with `nixos-rebuild`.
 14. **The Scratchpad Room is separate from the Control Room.** It has no powers over other Server Rooms.
 15. **GitHub access uses a deploy key** generated inside the Control Room and scoped to this repo.

@@ -31,14 +31,14 @@ def incus(*args, capture=True):
     return result.stdout
 
 
-def instances():
+def all_rooms():
     return json.loads(incus("list", "--format", "json"))
 
 
 def find(name):
-    for instance in instances():
-        if instance["name"] == name:
-            return instance
+    for room in all_rooms():
+        if room["name"] == name:
+            return room
     raise RoomError(f"no Server Room named {name}")
 
 
@@ -104,17 +104,17 @@ def backup_summary(config):
 
 def list_rooms(_args):
     rows = [("NAME", "STATE", "CPU", "MEMORY", "PROCESSES", "DISK", "SLEEP", "BACKUP")]
-    for instance in sorted(instances(), key=lambda i: i["name"]):
-        config = instance.get("config", {})
-        root = instance.get("expanded_devices", {}).get("root", {})
+    for room in sorted(all_rooms(), key=lambda i: i["name"]):
+        config = room.get("config", {})
+        root_disk = room.get("expanded_devices", {}).get("root", {})
         rows.append(
             (
-                instance["name"],
-                instance["status"],
+                room["name"],
+                room["status"],
                 config.get("limits.cpu", "-"),
                 config.get("limits.memory", "-"),
                 config.get("limits.processes", "-"),
-                root.get("size", "-"),
+                root_disk.get("size", "-"),
                 config.get("user.room.sleep", "-"),
                 backup_summary(config),
             )

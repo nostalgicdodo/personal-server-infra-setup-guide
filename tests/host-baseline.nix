@@ -101,7 +101,7 @@ in
             len(images),
         )
 
-    def instance(name):
+    def room_config(name):
         return json.loads(host.succeed(f"incus query /1.0/instances/{name}?project=rooms"))
 
     def room(command):
@@ -137,7 +137,7 @@ in
             "printf '\\n' | incus exec control -- room create web1"
             " --cpu 1 --memory 512MiB --processes 300 --disk 2GiB --app-port 8080"
         )
-        web1 = instance("web1")
+        web1 = room_config("web1")
         config = web1["config"]
         assert config["limits.cpu"] == "1", config
         assert config["limits.memory"] == "512MiB", config
@@ -152,11 +152,11 @@ in
         assert "Backup policy for web2" in refused, refused
         host.fail("incus info web2 --project rooms")
         host.succeed("echo none | incus exec control -- room create web2 --memory 512MiB --disk 2GiB")
-        assert instance("web1")["config"]["user.room.backup.nightly-keep-days"] == "7"
-        assert instance("web1")["config"]["user.room.backup.before-change"] == "yes"
-        assert instance("web1")["config"]["user.room.backup.provider"] == "yes"
-        assert instance("web2")["config"]["user.room.backup.nightly-keep-days"] == "0"
-        assert instance("web2")["config"]["user.room.backup.before-change"] == "no"
+        assert room_config("web1")["config"]["user.room.backup.nightly-keep-days"] == "7"
+        assert room_config("web1")["config"]["user.room.backup.before-change"] == "yes"
+        assert room_config("web1")["config"]["user.room.backup.provider"] == "yes"
+        assert room_config("web2")["config"]["user.room.backup.nightly-keep-days"] == "0"
+        assert room_config("web2")["config"]["user.room.backup.before-change"] == "no"
 
     with subtest("list shows state, caps, sleep policy and backup policy"):
         listing = room("list")
@@ -173,7 +173,7 @@ in
         host.wait_until_succeeds("timeout -s KILL 20 incus exec web1 --project rooms -n -T -- true", timeout=180)
         assert in_web1("cat /root/marker").strip() == "kept"
 
-    with subtest("Control Room cannot change the Host or the infrastructure rooms"):
+    with subtest("Control Room cannot change the Host, the Control Room or the Scratchpad Room"):
         host.fail("incus exec control -n -T -- incus config set core.https_address :9999")
         host.fail("incus exec control -n -T -- incus launch ubuntu/26.04 priv -c security.privileged=true")
         host.fail("incus exec control -n -T -- incus config device add web2 hostroot disk source=/ path=/mnt/host")
@@ -183,13 +183,14 @@ in
         host.fail("incus exec control -n -T -- incus delete --force --project default scratchpad")
         host.succeed("incus info control && incus info scratchpad")
 
-    with subtest("delete leaves no instance, snapshot or storage volume behind"):
+    with subtest("delete leaves no room, snapshot or storage volume behind"):
         host.succeed("incus snapshot create web1 s0 --project rooms")
         room("delete web1")
         names = [i["name"] for i in json.loads(host.succeed("incus list --project rooms --format json"))]
         assert "web1" not in names, names
         volumes = json.loads(host.succeed("incus storage volume list default --project rooms --format json"))
         assert not [v for v in volumes if v["name"].split("/")[0] == "web1"], volumes
+        host.fail("test -e /var/lib/incus/storage-pools/default/containers-snapshots/rooms_web1")
 
     with subtest("Scratchpad Room is always on and has no Incus powers"):
         scratchpad = json.loads(host.succeed("incus query /1.0/instances/scratchpad"))
