@@ -37,7 +37,7 @@ let
       ROOM_COMMAND = "${../control-room/room}";
       INCUS_LISTEN = "${bridgeAddress}:8443";
       CADDY = "${caddy}/bin/caddy";
-      CADDY_UNIT = ./edge/caddy.service;
+      CADDY_UNIT = "${./edge/caddy.service}";
       EDGE_ADDRESS = edgeAddress;
       PREVIEW_DOMAIN = "previews.${cfg.domain}";
       OWNER_KEYS = pkgs.writeText "owner-keys" (lib.concatLines config.server.ownerPublicKeys);
