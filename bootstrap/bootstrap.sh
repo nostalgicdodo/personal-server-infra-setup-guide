@@ -100,13 +100,15 @@ ensure_control_access() {
 }
 
 ensure_edge() {
-  incus file push "$CADDY" edge/usr/local/bin/caddy --mode 0755
+  incus file push "$CADDY" edge/usr/local/bin/caddy.new --mode 0755
+  incus exec edge -n -T -- mv -f /usr/local/bin/caddy.new /usr/local/bin/caddy
   incus file push "$CADDY_UNIT" edge/etc/systemd/system/caddy.service
   if ! incus exec edge -n -T -- test -f /etc/caddy/Caddyfile; then
     push_text $'{\n}' edge/etc/caddy/Caddyfile
   fi
   incus exec edge -n -T -- systemctl daemon-reload
-  incus exec edge -n -T -- systemctl enable --now caddy
+  incus exec edge -n -T -- systemctl enable caddy
+  incus exec edge -n -T -- systemctl restart caddy
   local port
   for port in 80 443; do
     if ! incus config device get edge "web-$port" listen >/dev/null 2>&1; then

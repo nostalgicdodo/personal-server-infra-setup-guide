@@ -3,7 +3,7 @@
 
 acl="rooms-ingress"
 
-incus info edge >/dev/null 2>&1 || exit 0
+incus exec edge -n -T -- systemctl is-active -q caddy 2>/dev/null || exit 0
 
 rooms=$(incus list --project rooms --format json)
 
