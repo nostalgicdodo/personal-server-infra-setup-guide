@@ -315,10 +315,10 @@ in
         client.succeed(f"{nap_curl} -u preview:zz https://{nap}/ | grep -q nap-page")
         try:
             host.wait_until_succeeds("incus list nap --project rooms -c s --format csv | grep -qx STOPPED", timeout=240)
+            host.wait_until_succeeds("incus exec control -n -T -- systemctl is-active room-nap.service | grep -qx inactive", timeout=60)
         except Exception:
             diagnose("nap")
             raise
-        host.wait_until_succeeds("incus exec control -n -T -- systemctl is-active room-nap.service | grep -qx inactive", timeout=60)
 
         code = client.succeed(f"{nap_curl} -o /dev/null -w '%{{http_code}}' https://{nap}/").strip()
         assert code == "401", code

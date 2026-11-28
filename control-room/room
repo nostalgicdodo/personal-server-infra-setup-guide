@@ -143,7 +143,7 @@ def install_unit(name):
         unit.write(
             f"[Unit]\nDescription=Auto-Sleep for Server Room {name}\n\n"
             "[Service]\nType=notify\nNotifyAccess=main\nTimeoutStartSec=infinity\nTimeoutStopSec=3min\n"
-            f"ExecStart=/usr/local/bin/room unit-run {name}\nExecStopPost=/usr/local/bin/room unit-stop {name}\n\n"
+            f"ExecStart=/usr/local/bin/room unit-run {name}\nExecStopPost=-/usr/local/bin/room unit-stop {name}\n\n"
             "[X-Sablier]\nEnable=true\n"
         )
     systemctl("daemon-reload")
