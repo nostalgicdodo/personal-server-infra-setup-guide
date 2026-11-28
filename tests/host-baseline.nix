@@ -151,7 +151,7 @@ in
         refused = host.fail("incus exec control -- room create web2 < /dev/null 2>&1")
         assert "Backup policy for web2" in refused, refused
         host.fail("incus info web2 --project rooms")
-        host.succeed("echo none | incus exec control -- room create web2 --memory 128MiB --disk 1GiB")
+        host.succeed("echo none | incus exec control -- room create web2 --memory 512MiB --disk 2GiB")
         assert instance("web1")["config"]["user.room.backup.nightly-keep-days"] == "7"
         assert instance("web1")["config"]["user.room.backup.before-change"] == "yes"
         assert instance("web1")["config"]["user.room.backup.provider"] == "yes"
