@@ -112,6 +112,9 @@ in
               name = "eth0";
               network = "incusbr0";
               type = "nic";
+              "security.acls" = "room-isolation";
+              "security.acls.default.ingress.action" = "drop";
+              "security.acls.default.egress.action" = "allow";
             };
             root = {
               path = "/";

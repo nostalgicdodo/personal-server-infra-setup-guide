@@ -34,6 +34,12 @@ if [ "$(incus query "/1.0/network-acls/$acl" | jq -c '{description, config, egre
   incus query -X PUT "/1.0/network-acls/$acl" --data "$rules" >/dev/null
 fi
 
+isolation=$(incus query "/1.0/profiles/default?project=rooms" | jq -c '.devices.eth0 | [."security.acls", ."security.acls.default.ingress.action", ."security.acls.default.egress.action"]' 2>/dev/null || true)
+if [ "$isolation" != "[\"$acl\",\"drop\",\"allow\"]" ]; then
+  incus profile device set default eth0 --project rooms \
+    security.acls="$acl" security.acls.default.ingress.action=drop security.acls.default.egress.action=allow
+fi
+
 incus exec edge -n -T -- systemctl is-active -q caddy 2>/dev/null || exit 0
 
 caddyfile=$(jq -r --arg global "$CADDY_GLOBAL" --arg domain "$PREVIEW_DOMAIN" '
