@@ -263,7 +263,7 @@ def backup_summary(config):
 def address(room):
     eth0 = ((room.get("state") or {}).get("network") or {}).get("eth0", {})
     found = [a["address"] for a in eth0.get("addresses", []) if a.get("family") == "inet"]
-    return found[0] if found else "-"
+    return found[0] if found else room.get("expanded_devices", {}).get("eth0", {}).get("ipv4.address", "-")
 
 
 def list_rooms(_args):
