@@ -54,6 +54,7 @@ ensure_service_room() {
 ensure_control_access() {
   incus file push "$INCUS_CLIENT" control/usr/local/bin/incus --mode 0755
   incus file push "$ROOM_COMMAND" control/usr/local/bin/room --mode 0755
+  incus file push "$OWNER_KEYS" control/etc/room/owner-keys --create-dirs --mode 0644
 
   incus exec control -- mkdir -p /root/.config/incus/servercerts
   if ! incus exec control -- test -f /root/.config/incus/client.crt; then

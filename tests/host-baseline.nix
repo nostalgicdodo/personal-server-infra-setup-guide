@@ -58,7 +58,8 @@ in
     client.succeed(
         "install -m 600 ${keys.snakeOilPrivateKey} /root/id",
     )
-    ssh = "ssh -n -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 "
+    ssh_opts = "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10"
+    ssh = f"ssh -n {ssh_opts} "
 
     with subtest("Owner logs in with a key"):
         client.succeed(ssh + "-o BatchMode=yes -i /root/id owner@host true")
@@ -161,8 +162,9 @@ in
     with subtest("list shows state, caps, sleep policy and backup policy"):
         listing = room("list")
         rows = {line.split()[0]: line.split() for line in listing.splitlines()[1:]}
-        assert rows["web1"] == ["web1", "Running", "1", "512MiB", "300", "2GiB", "on", "before-change,nightly:7d,provider"], listing
-        assert rows["web2"][-1] == "none", listing
+        assert rows["web1"][:8] == ["web1", "Running", "1", "512MiB", "300", "2GiB", "on", "before-change,nightly:7d,provider"], listing
+        assert re.fullmatch(r"10\.150\.0\.\d+", rows["web1"][8]), listing
+        assert rows["web2"][7] == "none", listing
 
     with subtest("stop keeps data and frees CPU and RAM; start brings it back"):
         in_web1("echo kept > /root/marker")
@@ -172,6 +174,21 @@ in
         room("start web1")
         host.wait_until_succeeds("timeout -s KILL 20 incus exec web1 --project rooms -n -T -- true", timeout=180)
         assert in_web1("cat /root/marker").strip() == "kept"
+
+    with subtest("Owner moves a file to and from a room over SFTP through a port forward via the Host"):
+        host.wait_until_succeeds("incus list web1 --project rooms -c 4 --format csv | grep -q 10.150.0.", timeout=120)
+        web1_ip = next(line.split()[8] for line in room("list").splitlines() if line.startswith("web1 "))
+        client.succeed(f"ssh -n -f -N -o ExitOnForwardFailure=yes -o BatchMode=yes {ssh_opts} -i /root/id -L 2222:{web1_ip}:22 owner@host >/dev/null 2>&1")
+        client.succeed("echo round-trip > /tmp/up.txt")
+        client.succeed("printf 'put /tmp/up.txt /root/up.txt\\nget /root/up.txt /tmp/down.txt\\n' > /tmp/sftp-batch")
+        client.wait_until_succeeds(f"sftp {ssh_opts} -i /root/id -P 2222 -b /tmp/sftp-batch root@localhost", timeout=120)
+        assert client.succeed("cat /tmp/down.txt").strip() == "round-trip"
+        assert in_web1("cat /root/up.txt").strip() == "round-trip"
+
+    with subtest("no room's SSH port is reachable from outside the Host"):
+        client.succeed("ip route replace 10.150.0.0/24 via $(getent ahostsv4 host | head -1 | cut -d' ' -f1)")
+        client.fail(f"timeout 10 bash -c '</dev/tcp/{web1_ip}/22'")
+        client.succeed("ip route del 10.150.0.0/24")
 
     with subtest("Control Room cannot change the Host, the Control Room or the Scratchpad Room"):
         host.fail("incus exec control -n -T -- incus config set core.https_address :9999")
