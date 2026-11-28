@@ -107,6 +107,18 @@ in
     def room(command):
         return host.succeed(f"incus exec control -- room {command}")
 
+    def in_web1(command):
+        status, output = host.execute(f"timeout -s KILL 60 incus exec web1 --project rooms -n -T -- sh -c '{command}' 2>&1")
+        if status != 0:
+            print(host.execute(
+                "cat /sys/fs/cgroup/lxc.payload.rooms_web1/memory.events /sys/fs/cgroup/lxc.payload.rooms_web1/memory.current;"
+                " ps -e -o pid,nlwp,stat,wchan:30,args --forest | grep -B2 -A40 'lxc monitor.*rooms_web1' | head -60;"
+                " journalctl -u incus --no-pager | tail -15",
+                timeout=120,
+            )[1])
+            raise Exception(f"{command} in web1 failed with {status}: {output}")
+        return output
+
     with subtest("bootstrap is idempotent"):
         host.wait_for_unit("incus-preseed.service")
         host.succeed("server-bootstrap")
@@ -131,22 +143,9 @@ in
         assert config["limits.memory"] == "512MiB", config
         assert config["limits.processes"] == "300", config
         assert web1["expanded_devices"]["root"]["size"] == "2GiB", web1["expanded_devices"]
-        try:
-            host.wait_until_succeeds("timeout -s KILL 20 incus exec web1 --project rooms -- true", timeout=180)
-        except Exception:
-            print(host.execute(
-                "cat /sys/fs/cgroup/lxc.payload.rooms_web1/pids.current /sys/fs/cgroup/lxc.payload.rooms_web1/pids.events"
-                " /sys/fs/cgroup/lxc.payload.rooms_web1/cpuset.cpus.effective;"
-                " ps -e -o pid,nlwp,stat,args --forest | grep -A60 'lxc monitor.*rooms_web1' | head -80;"
-                " timeout -s KILL 20 incus info web1 --project rooms --show-log | tail -40;"
-                " journalctl -u incus --no-pager | tail -40",
-                timeout=120,
-            )[1])
-            raise
-        cpus = host.succeed(
-            "timeout -s KILL 20 incus exec web1 --project rooms -- sh -c 'nproc; grep Cpus_allowed_list /proc/self/status' 2>&1"
-        )
-        assert cpus.splitlines()[0] == "1", cpus
+        host.wait_until_succeeds("timeout -s KILL 20 incus exec web1 --project rooms -n -T -- true", timeout=180)
+        cpus = in_web1("nproc")
+        assert cpus.strip() == "1", cpus
 
     with subtest("create always asks for a backup policy and stores the answer"):
         refused = host.fail("incus exec control -- room create web2 < /dev/null 2>&1")
@@ -166,12 +165,13 @@ in
         assert rows["web2"][-1] == "none", listing
 
     with subtest("stop keeps data and frees CPU and RAM; start brings it back"):
-        host.succeed("incus exec web1 --project rooms -- sh -c 'echo kept > /root/marker'")
+        in_web1("echo kept > /root/marker")
         room("stop web1")
         state = json.loads(host.succeed("incus query /1.0/instances/web1/state?project=rooms"))
         assert state["status"] == "Stopped" and state["pid"] == 0 and state["processes"] in (0, -1), state
         room("start web1")
-        host.wait_until_succeeds("incus exec web1 --project rooms -- cat /root/marker | grep -qx kept")
+        host.wait_until_succeeds("timeout -s KILL 20 incus exec web1 --project rooms -n -T -- true", timeout=180)
+        assert in_web1("cat /root/marker").strip() == "kept"
 
     with subtest("Control Room cannot change the Host or the infrastructure rooms"):
         host.fail("incus exec control -- incus config set core.https_address :9999")
