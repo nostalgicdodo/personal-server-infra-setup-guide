@@ -105,7 +105,7 @@ in
         return json.loads(host.succeed(f"incus query /1.0/instances/{name}?project=rooms"))
 
     def room(command):
-        return host.succeed(f"incus exec control -- room {command}")
+        return host.succeed(f"incus exec control -n -T -- room {command}")
 
     def in_web1(command):
         status, output = host.execute(f"timeout -s KILL 60 incus exec web1 --project rooms -n -T -- sh -c '{command}' 2>&1")
@@ -174,12 +174,12 @@ in
         assert in_web1("cat /root/marker").strip() == "kept"
 
     with subtest("Control Room cannot change the Host or the infrastructure rooms"):
-        host.fail("incus exec control -- incus config set core.https_address :9999")
-        host.fail("incus exec control -- incus launch ubuntu/26.04 priv -c security.privileged=true")
-        host.fail("incus exec control -- incus config device add web2 hostroot disk source=/ path=/mnt/host")
-        host.fail("incus exec control -- incus list --project default")
-        host.fail("incus exec control -- incus delete --force control")
-        host.fail("incus exec control -- incus delete --force --project default scratchpad")
+        host.fail("incus exec control -n -T -- incus config set core.https_address :9999")
+        host.fail("incus exec control -n -T -- incus launch ubuntu/26.04 priv -c security.privileged=true")
+        host.fail("incus exec control -n -T -- incus config device add web2 hostroot disk source=/ path=/mnt/host")
+        host.fail("incus exec control -n -T -- incus list --project default")
+        host.fail("incus exec control -n -T -- incus delete --force control")
+        host.fail("incus exec control -n -T -- incus delete --force --project default scratchpad")
         host.succeed("incus info control && incus info scratchpad")
 
     with subtest("delete leaves no instance, snapshot or storage volume behind"):
@@ -194,7 +194,7 @@ in
         scratchpad = json.loads(host.succeed("incus query /1.0/instances/scratchpad"))
         assert scratchpad["config"]["boot.autostart"] == "true" and scratchpad["status"] == "Running", scratchpad
         code = host.succeed(
-            "incus exec scratchpad -- curl -sk -o /dev/null -w '%{http_code}' https://10.150.0.1:8443/1.0/instances"
+            "incus exec scratchpad -n -T -- curl -sk -o /dev/null -w '%{http_code}' https://10.150.0.1:8443/1.0/instances"
         )
         assert code == "403", code
   '';
