@@ -90,6 +90,7 @@ in
               "features.storage.volumes" = "true";
               "restricted" = "true";
               "restricted.containers.nesting" = "allow";
+              "restricted.snapshots" = "allow";
             };
           }
         ];
