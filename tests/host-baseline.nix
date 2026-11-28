@@ -58,7 +58,7 @@ in
     client.succeed(
         "install -m 600 ${keys.snakeOilPrivateKey} /root/id",
     )
-    ssh = "ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 "
+    ssh = "ssh -n -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 "
 
     with subtest("Owner logs in with a key"):
         client.succeed(ssh + "-o BatchMode=yes -i /root/id owner@host true")
