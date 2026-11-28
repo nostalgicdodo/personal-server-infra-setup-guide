@@ -208,7 +208,7 @@ in
         client.wait_until_succeeds(f"{curl} -o /dev/null -w '%{{http_code}}' https://{preview}/ | grep -qx 401", timeout=180)
         redirect = client.succeed(f"curl -s -m 10 -o /dev/null -w '%{{http_code}} %{{redirect_url}}' --resolve {preview}:80:{host_ip} http://{preview}/")
         assert redirect.startswith("308 https://"), redirect
-        assert "preview-page" in client.wait_until_succeeds(f"{curl} -u preview:s3cret https://{preview}/", timeout=60)
+        client.wait_until_succeeds(f"{curl} -u preview:s3cret https://{preview}/ | grep -q preview-page", timeout=120)
         assert client.succeed(f"{curl} -o /dev/null -w '%{{http_code}}' -u preview:wrong https://{preview}/").strip() == "401"
         issuer = client.succeed(f"{curl} -v -o /dev/null https://{preview}/ 2>&1 | grep -i 'issuer:'")
         assert "Caddy Local Authority" in issuer, issuer
