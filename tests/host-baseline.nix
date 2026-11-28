@@ -308,7 +308,7 @@ in
         return host.succeed("incus list nap --project rooms -c s --format csv").strip()
 
     nap = "sleepy--shop.previews.test.invalid"
-    nap_curl = f"curl -sk -m 150 --resolve {nap}:443:{host_ip}"
+    nap_curl = f"curl -sk -m 20 --resolve {nap}:443:{host_ip}"
 
     with subtest("Auto-Sleep is on by default and never applies to the Control, Scratchpad or Edge Rooms"):
         for name in ("control", "scratchpad", "edge"):
@@ -331,9 +331,14 @@ in
             "[Install]\\nWantedBy=multi-user.target\\n\" > /etc/systemd/system/app.service"
             " && systemctl daemon-reload && systemctl enable --no-block --now app",
         )
+        host.wait_until_succeeds(
+            "timeout -s KILL 20 incus exec nap --project rooms -n -T -- python3 -c"
+            " \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/')\"",
+            timeout=120,
+        )
         room("preview add nap sleepy shop --password zz")
         try:
-            client.wait_until_succeeds(f"{nap_curl} -u preview:zz https://{nap}/ | grep -q nap-page", timeout=240)
+            client.wait_until_succeeds(f"{nap_curl} -u preview:zz https://{nap}/ | grep -q nap-page", timeout=180)
         except Exception:
             diagnose("nap")
             raise
@@ -373,7 +378,7 @@ in
         host.wait_until_succeeds("incus exec edge -n -T -- systemctl is-active -q caddy", timeout=30)
         host.succeed("incus stop nap --project rooms")
         host.wait_until_succeeds("incus exec control -n -T -- systemctl is-active room-nap.service | grep -qx inactive", timeout=60)
-        held = client.succeed(f"{nap_curl} -u preview:zz https://{nap}/")
+        held = client.succeed(f"curl -sk -m 150 --resolve {nap}:443:{host_ip} -u preview:zz https://{nap}/")
         assert "nap-page" in held, held
         assert nap_status() == "RUNNING", nap_status()
 
