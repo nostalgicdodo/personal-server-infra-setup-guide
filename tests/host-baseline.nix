@@ -256,7 +256,11 @@ in
             " incus network acl show room-isolation; ps -o pid,lstart,args -C dnsmasq;"
             " nft list ruleset | grep -n -i -E 'dhcp|udp dport 67|bootp|incus' | head -40;"
             f" timeout -s KILL 60 incus exec {name} --project rooms -n -T -- sh -c 'networkctl renew eth0; sleep 15; ip -4 addr show eth0';"
-            f" incus restart {name} --project rooms; sleep 20; incus list {name} --project rooms -c 4 --format csv"
+            f" veth=$(incus query /1.0/instances/{name}/state?project=rooms | grep -o '\"host_name\": \"[^\"]*' | cut -d'\"' -f4); echo HOSTVETH $veth;"
+            " nft list ruleset | grep -n -B2 -A8 \"$veth\" | head -80;"
+            " incus network show incusbr0;"
+            f" incus config device override {name} eth0 security.acls= --project rooms 2>&1 || incus config device set {name} eth0 security.acls= --project rooms;"
+            f" incus restart {name} --project rooms; sleep 25; echo NOACL; incus list {name} --project rooms -c 4 --format csv"
         )[1])
 
     def unit_state(name):
