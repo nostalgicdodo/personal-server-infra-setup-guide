@@ -298,7 +298,10 @@ in
     def diagnose(name):
         print(host.execute(
             f"incus exec control -n -T -- sh -c 'systemctl status room-{name}; journalctl -u sablier -u room-{name} -n 60 --no-pager' 2>&1;"
-            " incus list --project rooms; incus file pull edge/etc/caddy/Caddyfile -"
+            " incus list --project rooms; incus file pull edge/etc/caddy/Caddyfile -;"
+            f" cat /var/lib/incus/networks/incusbr0/dnsmasq.hosts/rooms_{name}.eth0 /var/lib/incus/networks/incusbr0/dnsmasq.leases;"
+            f" incus query /1.0/instances/{name}?project=rooms;"
+            f" timeout -s KILL 30 incus exec {name} --project rooms -n -T -- sh -c 'ip -4 addr; networkctl; journalctl -u systemd-networkd -n 30 --no-pager'"
         )[1])
 
     def unit_state(name):
