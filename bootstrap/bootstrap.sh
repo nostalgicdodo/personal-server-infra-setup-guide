@@ -119,6 +119,47 @@ ensure_edge() {
   done
 }
 
+ensure_agents() {
+  local tool
+  for tool in "opencode:$OPENCODE" "claude:$CLAUDE_CODE"; do
+    if [ "$(incus exec control -n -T -- sha256sum "/usr/local/bin/${tool%%:*}" 2>/dev/null | cut -d' ' -f1)" = "$(sha256sum "${tool#*:}" | cut -d' ' -f1)" ]; then
+      continue
+    fi
+    say "Installing ${tool%%:*} in the Control Room"
+    incus file push "${tool#*:}" "control/usr/local/bin/${tool%%:*}.new" --mode 0755
+    incus exec control -n -T -- mv -f "/usr/local/bin/${tool%%:*}.new" "/usr/local/bin/${tool%%:*}"
+  done
+  incus file push "$OPENCODE_UNIT" control/etc/systemd/system/opencode.service
+  if ! incus exec control -n -T -- test -f /etc/opencode/env; then
+    say "Creating the OpenCode server password"
+    local env
+    env=$(mktemp)
+    printf 'OPENCODE_SERVER_PASSWORD=%s\n' "$(openssl rand -hex 24)" >"$env"
+    incus file push "$env" control/etc/opencode/env --create-dirs --mode 0600
+    rm -f "$env"
+  fi
+  incus exec control -n -T -- systemctl daemon-reload
+  incus exec control -n -T -- systemctl enable opencode
+  incus exec control -n -T -- systemctl restart opencode
+
+  incus file push "$OWNER_KEYS" control/root/.ssh/authorized_keys --create-dirs --mode 0600
+  if ! incus exec control -n -T -- test -f /root/.ssh/deploy_key; then
+    say "Creating the deploy key for this repo"
+    incus exec control -n -T -- sh -c 'umask 077 && mkdir -p /root/.ssh && ssh-keygen -q -t ed25519 -N "" -C "control-room deploy key" -f /root/.ssh/deploy_key'
+  fi
+  if ! incus exec control -n -T -- grep -qs deploy_key /root/.ssh/config; then
+    incus exec control -n -T -- sh -c 'umask 077 && printf "Host github.com\n  IdentityFile ~/.ssh/deploy_key\n  IdentitiesOnly yes\n" >>/root/.ssh/config'
+  fi
+}
+
+print_deploy_key() {
+  say "Deploy key for this repo (public half, safe to share):"
+  incus exec control -n -T -- cat /root/.ssh/deploy_key.pub
+  say "Add it on GitHub: your copy of this repo > Settings > Deploy keys > Add deploy key."
+  say "Paste the line above, tick \"Allow write access\" and save. The private half stays in the Control Room."
+  say "Then sign Claude Code and OpenCode in yourself: see docs/agents.md."
+}
+
 ensure_api_listener
 ensure_image
 ensure_service_room control 2 4GiB
@@ -126,5 +167,7 @@ ensure_service_room scratchpad 2 4GiB
 ensure_service_room edge 1 1GiB -d "eth0,ipv4.address=$EDGE_ADDRESS"
 ensure_edge
 ensure_control_access
+ensure_agents
+print_deploy_key
 
 say "Done. Take a provider snapshot now, so you have a clean point to return to."

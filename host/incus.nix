@@ -8,6 +8,20 @@ let
       CGO_ENABLED = "0";
     };
   });
+  npmBinary =
+    name: version: hash: path:
+    let
+      tarball = pkgs.fetchurl {
+        url = "https://registry.npmjs.org/${name}/-/${baseNameOf name}-${version}.tgz";
+        inherit hash;
+      };
+    in
+    pkgs.runCommand "${baseNameOf name}-${version}" { } ''
+      tar -xzf ${tarball} -O ${path} > $out
+      chmod 0755 $out
+    '';
+  opencode = npmBinary "opencode-linux-x64" "1.19.6" "sha256-N497qCfGPmE5DjW5smM2xWsgK/5xpTHNELSI2ncTIf8=" "package/bin/opencode";
+  claudeCode = npmBinary "@anthropic-ai/claude-code-linux-x64" "2.1.332" "sha256-HIny8eC+6TdCz/jekYH8B8cCzgZR8Ukrs7l0h9OoSvE=" "package/claude";
   roomImage = {
     alias = "ubuntu/26.04";
     metadata = pkgs.runCommand "ubuntu-26.04-incus-metadata.tar.xz" { } ''
@@ -39,6 +53,9 @@ let
       CADDY = "${caddy}/bin/caddy";
       CADDY_UNIT = "${./edge/caddy.service}";
       EDGE_ADDRESS = edgeAddress;
+      OPENCODE = "${opencode}";
+      CLAUDE_CODE = "${claudeCode}";
+      OPENCODE_UNIT = "${./agents/opencode.service}";
       DOMAIN = cfg.domain;
       OWNER_KEYS = pkgs.writeText "owner-keys" (lib.concatLines config.server.ownerPublicKeys);
     };

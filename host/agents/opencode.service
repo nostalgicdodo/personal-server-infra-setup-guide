@@ -1,0 +1,15 @@
+[Unit]
+Description=OpenCode server for the Owner, on localhost only
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=/etc/opencode/env
+Environment=HOME=/root
+WorkingDirectory=/root
+ExecStart=/usr/local/bin/opencode serve --hostname 127.0.0.1 --port 4096
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
