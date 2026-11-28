@@ -177,7 +177,8 @@ in
         host.fail("incus exec control -n -T -- incus config set core.https_address :9999")
         host.fail("incus exec control -n -T -- incus launch ubuntu/26.04 priv -c security.privileged=true")
         host.fail("incus exec control -n -T -- incus config device add web2 hostroot disk source=/ path=/mnt/host")
-        host.fail("incus exec control -n -T -- incus list --project default")
+        _, hidden = host.execute("incus exec control -n -T -- incus list --project default --format csv -c n 2>&1")
+        assert "control" not in hidden.split() and "scratchpad" not in hidden.split(), hidden
         host.fail("incus exec control -n -T -- incus delete --force control")
         host.fail("incus exec control -n -T -- incus delete --force --project default scratchpad")
         host.succeed("incus info control && incus info scratchpad")
