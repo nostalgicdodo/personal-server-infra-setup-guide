@@ -182,6 +182,18 @@ def free_address():
     raise RoomError("no free Server Room addresses are left")
 
 
+def pin_address(name, ip):
+    gateway = f"{ROOM_NETWORK}1"
+    netplan = (
+        "network:\n  version: 2\n  ethernets:\n    eth0:\n"
+        f"      addresses: [{ip}/24]\n      routes: [{{to: default, via: {gateway}}}]\n"
+        f"      nameservers: {{addresses: [{gateway}]}}\n"
+    )
+    incus("exec", name, "--", "sh", "-c",
+          f"test -d /etc/netplan || exit 0; timeout 120 systemctl is-system-running --wait >/dev/null 2>&1; printf '%s' '{netplan}' > /etc/netplan/10-incus.yaml"
+          " && chmod 600 /etc/netplan/10-incus.yaml && netplan apply")
+
+
 def create(args):
     if not NAME_PATTERN.match(args.name):
         raise RoomError("names use lowercase letters, digits and hyphens, start with a letter and are at most 63 characters")
@@ -198,8 +210,10 @@ def create(args):
     if args.app_port:
         config["user.room.app-port"] = str(args.app_port)
     flags = [item for key, value in config.items() for item in ("-c", f"{key}={value}")]
+    ip = free_address()
     incus("launch", args.image, args.name, *flags, "-d", f"root,size={args.disk}",
-          "-d", f"eth0,ipv4.address={free_address()}", capture=False)
+          "-d", f"eth0,ipv4.address={ip}", capture=False)
+    pin_address(args.name, ip)
     incus("file", "push", OWNER_KEYS, f"{args.name}/root/.ssh/authorized_keys", "--create-dirs", "--mode", "0600")
     incus("exec", args.name, "--", "ssh-keygen", "-A")
     if args.sleep:

@@ -281,7 +281,6 @@ in
         assert room_config("web2")["config"]["user.room.sleep"] == "on"
 
     with subtest("an idle room stops after its timeout and a browser request shows the starting page, then the app"):
-        host.succeed("incus network set incusbr0 raw.dnsmasq=log-dhcp")
         host.succeed(
             "printf '\\n' | incus exec control -- room create nap"
             " --memory 512MiB --disk 2GiB --app-port 8080 --sleep-after 20m"
