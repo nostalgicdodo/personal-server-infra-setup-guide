@@ -46,7 +46,8 @@ rules=$(jq -c --arg host "$HOST_ADDRESS" --arg edge "$EDGE_ADDRESS" --arg contro
     + ([.[] | {action: "allow", source: $edge, destination: .ip, protocol: "tcp", destination_port: .port, state: "enabled"}] | unique))
 }' <<<"$targets")
 
-if [ "$(incus query "/1.0/network-acls/$acl" | jq -c '{description, config, egress, ingress}')" != "$(jq -c '{description, config, egress, ingress}' <<<"$rules")" ]; then
+normalize='{description, config: (.config // {}), egress: [(.egress // [])[] | with_entries(select(.value != ""))], ingress: [(.ingress // [])[] | with_entries(select(.value != ""))]}'
+if [ "$(incus query "/1.0/network-acls/$acl" | jq -cS "$normalize")" != "$(jq -cS "$normalize" <<<"$rules")" ]; then
   incus query -X PUT "/1.0/network-acls/$acl" --data "$rules" >/dev/null
 fi
 
