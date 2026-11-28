@@ -207,7 +207,7 @@ in
         assert "Caddy Local Authority" in issuer, issuer
 
     with subtest("invalid Preview address labels are refused"):
-        for name, project in (("ab", "shop"), ("demo-1", "shop-1"), ("demo_1", "shop"), ("a" * 60, "shop")):
+        for name, project in (("ab", "shop"), ("demo-1", "shop-1"), ("demo_1", "shop"), ("a" * 60, "shop"), ("ab-", "shop"), ("a--b", "shop")):
             host.fail(f"incus exec control -n -T -- room preview add web1 {name} {project} --password x")
 
     with subtest("rooms cannot reach each other; the Edge Room reaches only the declared app port"):
@@ -215,13 +215,15 @@ in
         host.fail(f"timeout -s KILL 30 incus exec web2 --project rooms -n -T -- curl -s -m 5 http://{web1_ip}:8080/")
         host.fail(f"timeout -s KILL 30 incus exec web2 --project rooms -n -T -- bash -c '</dev/tcp/{web1_ip}/22'")
         host.fail(f"incus exec edge -n -T -- timeout 5 bash -c '</dev/tcp/{web1_ip}/22'")
+        control_ip = host.succeed("incus list control -c 4 --format csv").split()[0]
+        host.fail(f"timeout -s KILL 30 incus exec web2 --project rooms -n -T -- bash -c 'timeout 5 bash -c \"</dev/tcp/{control_ip}/22\"'")
 
     with subtest("removing a Preview removes its route and network rule"):
         room("preview remove web1 demo-1 shop")
         client.wait_until_fails(f"{curl} https://{preview}/", timeout=120)
-        host.wait_until_succeeds(f"! incus query /1.0/network-acls/rooms-ingress | grep -qF '\"{web1_ip}\"'", timeout=60)
+        host.wait_until_succeeds(f"! incus query /1.0/network-acls/room-isolation | grep -qF '\"{web1_ip}\"'", timeout=60)
         room("preview add web1 demo-2 shop --password s3cret")
-        host.wait_until_succeeds(f"incus query /1.0/network-acls/rooms-ingress | grep -qF '\"{web1_ip}\"'", timeout=60)
+        host.wait_until_succeeds(f"incus query /1.0/network-acls/room-isolation | grep -qF '\"{web1_ip}\"'", timeout=60)
 
     with subtest("Control Room cannot change the Host, the Control Room or the Scratchpad Room"):
         host.fail("incus exec control -n -T -- incus config set core.https_address :9999")
@@ -268,7 +270,7 @@ in
         volumes = json.loads(host.succeed("incus storage volume list default --project rooms --format json"))
         assert not [v for v in volumes if v["name"].split("/")[0] == "web1"], volumes
         host.fail("test -e /var/lib/incus/storage-pools/default/containers-snapshots/rooms_web1")
-        host.wait_until_succeeds(f"! incus query /1.0/network-acls/rooms-ingress | grep -qF '\"{web1_ip}\"'", timeout=60)
+        host.wait_until_succeeds(f"! incus query /1.0/network-acls/room-isolation | grep -qF '\"{web1_ip}\"'", timeout=60)
         client.wait_until_fails(f"curl -sk -m 10 --resolve demo-2--shop.previews.test.invalid:443:{host_ip} https://demo-2--shop.previews.test.invalid/", timeout=120)
 
     with subtest("Scratchpad Room is always on and has no Incus powers"):

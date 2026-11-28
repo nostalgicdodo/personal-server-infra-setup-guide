@@ -9,4 +9,4 @@ A Preview gives a Server Room's app a password-protected public address: `<name>
 
 `<name>` is at least 3 lowercase letters, digits or hyphens, such as a label or a commit hash. `<project>` uses only lowercase letters and digits. The whole `<name>--<project>` is at most 63 characters.
 
-Changes reach the Edge Room within about 15 seconds. Caddy gets each certificate from Let's Encrypt the first time the address is visited.
+Changes reach the Edge Room within about 15 seconds. Caddy asks Let's Encrypt for each certificate as soon as the Preview reaches it.

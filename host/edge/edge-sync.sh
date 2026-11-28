@@ -1,42 +1,44 @@
-# Renders the Edge Room's Caddyfile and the rooms' ingress network ACL from Server Room metadata.
+# Renders the Edge Room's Caddyfile and the room-isolation network ACL from Server Room metadata.
 # Runs on the Host, because the Control Room may manage neither the Edge Room nor network ACLs.
+# Metadata is untrusted: anything with the Control Room's certificate can write it.
 
-acl="rooms-ingress"
-
-incus exec edge -n -T -- systemctl is-active -q caddy 2>/dev/null || exit 0
+acl="room-isolation"
 
 rooms=$(incus list --project rooms --format json)
 
 targets=$(jq -c '[.[]
   | {
       ip: ((.state.network.eth0.addresses // []) | map(select(.family == "inet")) | .[0].address),
-      port: .config["user.room.app-port"],
+      port: (.config["user.room.app-port"] // ""),
       previews: (.config | to_entries | map(select(.key | startswith("user.room.preview."))
-        | {label: (.key | ltrimstr("user.room.preview.")), hash: .value}))
+        | {label: (.key | ltrimstr("user.room.preview.")), hash: .value}
+        | select((.label | test("^[a-z0-9][a-z0-9-]*[a-z0-9]--[a-z0-9]+$")) and (.label | length) <= 63
+            and ((.label | split("--") | length) == 2) and ((.label | split("--") | .[0] | length) >= 3)
+            and (.hash | test("^\\$2[aby]\\$[0-9]{2}\\$[./A-Za-z0-9]{53}$")))))
     }
-  | select(.ip != null and .port != null and (.previews | length) > 0)]' <<<"$rooms")
-
-caddyfile=$(jq -r --arg global "$CADDY_GLOBAL" --arg domain "$PREVIEW_DOMAIN" '
-  "{\n\t\($global)\n}\n" + ([.[] as $t | $t.previews[]
-    | "\n\(.label).\($domain) {\n\tbasic_auth {\n\t\tpreview \(.hash)\n\t}\n\treverse_proxy \($t.ip):\($t.port)\n}\n"] | join(""))' <<<"$targets")
+  | select(.ip != null and (.port | test("^[0-9]{1,5}$")) and (.port | tonumber) >= 1 and (.port | tonumber) <= 65535
+      and (.previews | length) > 0)]' <<<"$rooms")
 
 rules=$(jq -c --arg host "$HOST_ADDRESS" --arg edge "$EDGE_ADDRESS" '{
-  description: "Server Rooms accept only the Host, and the Edge Room on their app port",
+  description: "Server Rooms accept only the Host, web traffic to the Edge Room, and the Edge Room on app ports with a Preview",
   config: {},
   egress: [],
-  ingress: ([{action: "allow", source: $host, state: "enabled"}]
-    + [.[] | {action: "allow", source: $edge, destination: .ip, protocol: "tcp", destination_port: .port, state: "enabled"}])
+  ingress: ([
+      {action: "allow", source: $host, state: "enabled"},
+      {action: "allow", destination: $edge, protocol: "tcp", destination_port: "80,443", state: "enabled"}
+    ]
+    + ([.[] | {action: "allow", source: $edge, destination: .ip, protocol: "tcp", destination_port: .port, state: "enabled"}] | unique))
 }' <<<"$targets")
 
-incus network acl show "$acl" >/dev/null 2>&1 || incus network acl create "$acl"
 if [ "$(incus query "/1.0/network-acls/$acl" | jq -c '{description, config, egress, ingress}')" != "$(jq -c '{description, config, egress, ingress}' <<<"$rules")" ]; then
   incus query -X PUT "/1.0/network-acls/$acl" --data "$rules" >/dev/null
 fi
 
-if [ "$(incus profile device get default eth0 security.acls --project rooms)" != "$acl" ]; then
-  incus profile device set default eth0 --project rooms \
-    security.acls="$acl" security.acls.default.ingress.action=drop security.acls.default.egress.action=allow
-fi
+incus exec edge -n -T -- systemctl is-active -q caddy 2>/dev/null || exit 0
+
+caddyfile=$(jq -r --arg global "$CADDY_GLOBAL" --arg domain "$PREVIEW_DOMAIN" '
+  [.[] as $t | $t.previews[] | {label, hash, ip: $t.ip, port: $t.port}] | unique_by(.label)
+  | "{\n\t\($global)\n}\n" + (map("\n\(.label).\($domain) {\n\tbasic_auth {\n\t\tpreview \(.hash)\n\t}\n\treverse_proxy \(.ip):\(.port)\n}\n") | join(""))' <<<"$targets")
 
 current=$(incus file pull edge/etc/caddy/Caddyfile - 2>/dev/null || true)
 if [ "$current" != "$caddyfile" ]; then

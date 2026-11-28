@@ -12,7 +12,7 @@ import time
 DEFAULT_IMAGE = "ubuntu/26.04"
 OWNER_KEYS = "/etc/room/owner-keys"
 PREVIEW_DOMAIN_FILE = "/etc/room/preview-domain"
-PREVIEW_NAME = re.compile(r"^[a-z0-9-]{3,}$")
+PREVIEW_NAME = re.compile(r"^(?!.*--)[a-z0-9][a-z0-9-]+[a-z0-9]$")
 PREVIEW_PROJECT = re.compile(r"^[a-z0-9]+$")
 NAME_PATTERN = re.compile(r"^[a-z][a-z0-9-]{0,61}[a-z0-9]$")
 DEFAULT_BACKUP = {"before-change": "yes", "nightly-keep-days": "7", "provider": "yes"}
@@ -176,7 +176,7 @@ def set_caps(args):
 
 def preview_label(name, project):
     if not PREVIEW_NAME.match(name):
-        raise RoomError("a Preview name is at least 3 lowercase letters, digits or hyphens")
+        raise RoomError("a Preview name is at least 3 lowercase letters, digits or single hyphens, and starts and ends with a letter or digit")
     if not PREVIEW_PROJECT.match(project):
         raise RoomError("a Preview project uses only lowercase letters and digits")
     label = f"{name}--{project}"
@@ -191,6 +191,9 @@ def preview_add(args):
     if not port:
         raise RoomError(f"{args.room} has no app port; set one with room create --app-port")
     label = preview_label(args.name, args.project)
+    taken = [r["name"] for r in all_rooms() if f"user.room.preview.{label}" in r.get("config", {}) and r["name"] != args.room]
+    if taken:
+        raise RoomError(f"{taken[0]} already has the Preview {label}")
     password = args.password or secrets.token_urlsafe(12)
     hashed = subprocess.run(
         ["caddy", "hash-password", "--plaintext", password], capture_output=True, text=True, check=True

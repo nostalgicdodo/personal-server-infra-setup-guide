@@ -91,6 +91,9 @@ in
               "ipv4.nat" = "true";
               "ipv4.dhcp.ranges" = "10.150.0.10-10.150.0.254";
               "ipv6.address" = "none";
+              "security.acls" = "room-isolation";
+              "security.acls.default.ingress.action" = "drop";
+              "security.acls.default.egress.action" = "allow";
             };
           }
         ];
@@ -160,6 +163,20 @@ in
       bootstrap
       edgeSync
     ];
+
+    systemd.services.room-isolation-acl = {
+      description = "Create the room-isolation network ACL before Incus applies its preseed";
+      after = [ "incus.service" ];
+      requires = [ "incus.service" ];
+      before = [ "incus-preseed.service" ];
+      requiredBy = [ "incus-preseed.service" ];
+      path = [ config.virtualisation.incus.package ];
+      script = "incus network acl show room-isolation >/dev/null 2>&1 || incus network acl create room-isolation";
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+      };
+    };
 
     systemd.services.edge-sync = {
       description = "Render Preview routes and room network rules from Server Room metadata";
