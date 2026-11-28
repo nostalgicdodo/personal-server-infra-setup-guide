@@ -176,6 +176,7 @@ in
         assert in_web1("cat /root/marker").strip() == "kept"
 
     with subtest("Owner moves a file to and from a room over SFTP through a port forward via the Host"):
+        host.wait_until_succeeds("incus list web1 --project rooms -c 4 --format csv | grep -q 10.150.0.", timeout=120)
         web1_ip = next(line.split()[8] for line in room("list").splitlines() if line.startswith("web1 "))
         client.succeed(f"ssh -n -f -N -o ExitOnForwardFailure=yes -o BatchMode=yes {ssh_opts} -i /root/id -L 2222:{web1_ip}:22 owner@host >/dev/null 2>&1")
         client.succeed("echo round-trip > /tmp/up.txt")
