@@ -3,7 +3,14 @@ let
   cfg = config.server;
   bridgeAddress = "10.150.0.1";
   edgeAddress = "10.150.0.2";
-  caddy = pkgs.caddy.overrideAttrs (old: {
+  controlAddress = "10.150.0.3";
+  sablierPort = "10000";
+  sablier = pkgs.callPackage ./auto-sleep/sablier.nix { };
+  caddyWithSablier = pkgs.caddy.withPlugins {
+    plugins = [ "github.com/sablierapp/sablier-caddy-plugin@v1.0.2" ];
+    hash = "sha256-fFSNfR+aWBfjsLv7KxFQc72GbXTJZOQpsOt/fK/yENg=";
+  };
+  caddy = caddyWithSablier.overrideAttrs (old: {
     env = (old.env or { }) // {
       CGO_ENABLED = "0";
     };
@@ -39,6 +46,9 @@ let
       CADDY = "${caddy}/bin/caddy";
       CADDY_UNIT = "${./edge/caddy.service}";
       EDGE_ADDRESS = edgeAddress;
+      CONTROL_ADDRESS = controlAddress;
+      SABLIER = "${sablier}/bin/sablier";
+      SABLIER_UNIT = "${./auto-sleep/sablier.service}";
       DOMAIN = cfg.domain;
       OWNER_KEYS = pkgs.writeText "owner-keys" (lib.concatLines config.server.ownerPublicKeys);
     };
@@ -55,6 +65,8 @@ let
     runtimeEnv = {
       HOST_ADDRESS = bridgeAddress;
       EDGE_ADDRESS = edgeAddress;
+      CONTROL_ADDRESS = controlAddress;
+      SABLIER_PORT = sablierPort;
       DOMAIN = cfg.domain;
       CADDY_GLOBAL = lib.optionalString (cfg.previewCertificates == "internal") "local_certs";
     };
@@ -89,7 +101,7 @@ in
             config = {
               "ipv4.address" = "${bridgeAddress}/24";
               "ipv4.nat" = "true";
-              "ipv4.dhcp.ranges" = "10.150.0.10-10.150.0.254";
+              "ipv4.dhcp.ranges" = "10.150.0.10-10.150.0.99";
               "ipv6.address" = "none";
               "security.acls" = "room-isolation";
               "security.acls.default.ingress.action" = "drop";

@@ -3,11 +3,16 @@
 
 import argparse
 import json
+import os
 import re
 import secrets
+import socket
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 
 DEFAULT_IMAGE = "ubuntu/26.04"
 OWNER_KEYS = "/etc/room/owner-keys"
@@ -15,6 +20,12 @@ DOMAIN_FILE = "/etc/room/domain"
 SITE_NAME = re.compile(r"^(?!.*--)[a-z0-9][a-z0-9-]+[a-z0-9]$")
 SITE_PROJECT = re.compile(r"^[a-z0-9]+$")
 CLIENT_DOMAIN = re.compile(r"^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
+ROOM_NETWORK = "10.150.0."
+ROOM_HOSTS = range(100, 255)
+SABLIER = "http://127.0.0.1:10000"
+UNIT_DIR = "/etc/systemd/system"
+SLEEP_AFTER = re.compile(r"^[1-9][0-9]{0,4}[smh]$")
+HEALTH_PATH = re.compile(r"^/[A-Za-z0-9._~/?=&%-]*$")
 NAME_PATTERN = re.compile(r"^[a-z][a-z0-9-]{0,61}[a-z0-9]$")
 DEFAULT_BACKUP = {"before-change": "yes", "nightly-keep-days": "7", "provider": "yes"}
 NO_BACKUP = {"before-change": "no", "nightly-keep-days": "0", "provider": "no"}
@@ -94,25 +105,145 @@ def snapshot_before_change(room, action):
     print(f"Snapshot {name} taken before {action}")
 
 
+def unit_name(name):
+    return f"room-{name}.service"
+
+
+def unit_path(name):
+    return f"{UNIT_DIR}/{unit_name(name)}"
+
+
+def systemctl(*args, check=True):
+    result = subprocess.run(["systemctl", *args], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    if check and result.returncode != 0:
+        raise RoomError(result.stderr.strip() or f"systemctl {' '.join(args)} failed")
+    return result
+
+
+def sleep_settings(args):
+    config = {}
+    if getattr(args, "sleep", None) is not None:
+        config["user.room.sleep"] = "on" if args.sleep else "off"
+    if args.sleep_after is not None:
+        if not SLEEP_AFTER.match(args.sleep_after):
+            raise RoomError("--sleep-after takes a number and s, m or h, such as 41m")
+        config["user.room.sleep-after"] = args.sleep_after
+    if args.sleep_wait is not None:
+        config["user.room.sleep-wait"] = args.sleep_wait
+    if args.health_path is not None:
+        if not HEALTH_PATH.match(args.health_path):
+            raise RoomError("--health-path is a URL path starting with /")
+        config["user.room.health-path"] = args.health_path
+    return config
+
+
+def install_unit(name):
+    with open(unit_path(name), "w") as unit:
+        unit.write(
+            f"[Unit]\nDescription=Auto-Sleep for Server Room {name}\n\n"
+            "[Service]\nType=notify\nNotifyAccess=main\nTimeoutStartSec=infinity\nTimeoutStopSec=3min\n"
+            f"ExecStart=/usr/local/bin/room unit-run {name}\nExecStopPost=/usr/local/bin/room unit-stop {name}\n\n"
+            "[X-Sablier]\nEnable=true\n"
+        )
+    systemctl("daemon-reload")
+
+
+def remove_unit(name):
+    if os.path.exists(unit_path(name)):
+        systemctl("stop", unit_name(name), check=False)
+        os.remove(unit_path(name))
+        systemctl("daemon-reload")
+
+
+def wake(name, after):
+    systemctl("start", "--no-block", unit_name(name))
+    query = urllib.parse.urlencode({"names": unit_name(name), "session_duration": after})
+    try:
+        urllib.request.urlopen(f"{SABLIER}/api/strategies/poke?{query}", timeout=30).read()
+    except (urllib.error.URLError, OSError) as error:
+        raise RoomError(f"Sablier did not wake {name}: {error}")
+
+
+def free_address():
+    taken = {room.get("expanded_devices", {}).get("eth0", {}).get("ipv4.address") for room in all_rooms()}
+    for host in ROOM_HOSTS:
+        if f"{ROOM_NETWORK}{host}" not in taken:
+            return f"{ROOM_NETWORK}{host}"
+    raise RoomError("no free Server Room addresses are left")
+
+
 def create(args):
     if not NAME_PATTERN.match(args.name):
         raise RoomError("names use lowercase letters, digits and hyphens, start with a letter and are at most 63 characters")
+    sleep = sleep_settings(args)
     policy = ask_backup_policy(args.name)
     config = {
         "limits.cpu": str(args.cpu),
         "limits.memory": args.memory,
         "limits.processes": str(args.processes),
-        "user.room.sleep": "on" if args.sleep else "off",
+        **sleep,
         **{f"user.room.backup.{key}": value for key, value in policy.items()},
         **snapshot_settings(policy),
     }
     if args.app_port:
         config["user.room.app-port"] = str(args.app_port)
     flags = [item for key, value in config.items() for item in ("-c", f"{key}={value}")]
-    incus("launch", args.image, args.name, *flags, "-d", f"root,size={args.disk}", capture=False)
+    incus("launch", args.image, args.name, *flags, "-d", f"root,size={args.disk}",
+          "-d", f"eth0,ipv4.address={free_address()}", capture=False)
     incus("file", "push", OWNER_KEYS, f"{args.name}/root/.ssh/authorized_keys", "--create-dirs", "--mode", "0600")
     incus("exec", args.name, "--", "ssh-keygen", "-A")
+    if args.sleep:
+        install_unit(args.name)
+        wake(args.name, sleep.get("user.room.sleep-after", "41m"))
     print(f"Created {args.name}")
+
+
+def app_ready(room):
+    config = room.get("config", {})
+    port = config.get("user.room.app-port")
+    ip = address(room)
+    if ip == "-":
+        return False
+    if not port:
+        return True
+    path = config.get("user.room.health-path", "/")
+    try:
+        urllib.request.urlopen(f"http://{ip}:{port}{path}", timeout=3).read(0)
+        return True
+    except urllib.error.HTTPError as error:
+        return error.code < 500
+    except (urllib.error.URLError, OSError):
+        return False
+
+
+def notify(message):
+    target = os.environ.get("NOTIFY_SOCKET", "")
+    if not target:
+        return
+    if target.startswith("@"):
+        target = "\0" + target[1:]
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+        sock.connect(target)
+        sock.sendall(message.encode())
+
+
+def unit_run(args):
+    room = find(args.name)
+    if room["status"] != "Running":
+        incus("start", args.name)
+    while not app_ready(find(args.name)):
+        if find(args.name)["status"] != "Running":
+            return
+        time.sleep(2)
+    notify("READY=1")
+    while find(args.name)["status"] == "Running":
+        time.sleep(5)
+
+
+def unit_stop(args):
+    room = find(args.name)
+    if room.get("config", {}).get("user.room.sleep") == "on" and room["status"] == "Running":
+        incus("stop", args.name)
 
 
 def backup_summary(config):
@@ -165,6 +296,7 @@ def set_caps(args):
         for key, value in (("limits.cpu", args.cpu), ("limits.memory", args.memory), ("limits.processes", args.processes))
         if value is not None
     }
+    changes.update(sleep_settings(args))
     if not changes and args.disk is None:
         raise RoomError("nothing to change")
     snapshot_before_change(room, "set")
@@ -172,6 +304,12 @@ def set_caps(args):
         incus("config", "set", args.name, *(f"{key}={value}" for key, value in changes.items()))
     if args.disk is not None:
         incus("config", "device", "set", args.name, "root", f"size={args.disk}")
+    if args.sleep is False:
+        remove_unit(args.name)
+    elif args.sleep:
+        install_unit(args.name)
+        if room["status"] == "Running":
+            wake(args.name, changes.get("user.room.sleep-after", room["config"].get("user.room.sleep-after", "41m")))
     print(f"Updated {args.name}")
 
 
@@ -234,21 +372,33 @@ def site_remove(args):
 
 
 def stop(args):
-    find(args.name)
-    incus("stop", args.name)
+    if os.path.exists(unit_path(args.name)):
+        systemctl("stop", unit_name(args.name))
+    if find(args.name)["status"] == "Running":
+        incus("stop", args.name)
     print(f"Stopped {args.name}")
 
 
 def start(args):
-    find(args.name)
-    incus("start", args.name)
+    config = find(args.name).get("config", {})
+    if config.get("user.room.sleep") == "on" and os.path.exists(unit_path(args.name)):
+        wake(args.name, config.get("user.room.sleep-after", "41m"))
+    else:
+        incus("start", args.name)
     print(f"Started {args.name}")
 
 
 def delete(args):
     find(args.name)
+    remove_unit(args.name)
     incus("delete", "--force", args.name)
     print(f"Deleted {args.name}")
+
+
+def add_sleep_options(command):
+    command.add_argument("--sleep-after", help="idle time before Auto-Sleep stops the room, such as 41m (default 41m)")
+    command.add_argument("--sleep-wait", choices=("page", "hold"), help="while waking, show a starting page (default) or hold the request")
+    command.add_argument("--health-path", help="path that answers once the app is ready (default /)")
 
 
 def parser():
@@ -264,6 +414,7 @@ def parser():
     create_cmd.add_argument("--image", default=DEFAULT_IMAGE, help=f"image (default {DEFAULT_IMAGE})")
     create_cmd.add_argument("--app-port", type=int, help="port the app listens on")
     create_cmd.add_argument("--sleep", action=argparse.BooleanOptionalAction, default=True, help="Auto-Sleep (default on)")
+    add_sleep_options(create_cmd)
     create_cmd.set_defaults(func=create)
 
     set_cmd = commands.add_parser("set", help="change a Server Room's caps")
@@ -272,6 +423,8 @@ def parser():
     set_cmd.add_argument("--memory")
     set_cmd.add_argument("--processes", type=int)
     set_cmd.add_argument("--disk")
+    set_cmd.add_argument("--sleep", action=argparse.BooleanOptionalAction, help="turn Auto-Sleep on or off")
+    add_sleep_options(set_cmd)
     set_cmd.set_defaults(func=set_caps)
 
     for kind, (title, _zone) in SITE_KINDS.items():
@@ -293,6 +446,8 @@ def parser():
         ("stop", stop, "stop a Server Room and keep its data"),
         ("start", start, "start a stopped Server Room"),
         ("delete", delete, "delete a Server Room and everything it owns"),
+        ("unit-run", unit_run, "run by a room's Auto-Sleep unit: start it and wait for its app"),
+        ("unit-stop", unit_stop, "run by a room's Auto-Sleep unit: stop it"),
     ):
         command = commands.add_parser(name, help=text)
         command.add_argument("name")

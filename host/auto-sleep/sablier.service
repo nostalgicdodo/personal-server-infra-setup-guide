@@ -1,0 +1,12 @@
+[Unit]
+Description=Sablier, which wakes sleeping Server Rooms on request and stops idle ones
+After=network-online.target dbus.service
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/sablier start --provider.name=systemd --provider.systemd.unit-patterns=room-*.service --provider.auto-stop-on-startup=false --provider.auto-warm-externally-started=true --server.port=10000 --sessions.default-duration=41m --storage.file=/var/lib/sablier/state.json --strategy.blocking.default-timeout=5m
+StateDirectory=sablier
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
