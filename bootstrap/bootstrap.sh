@@ -1,0 +1,96 @@
+# Takes a Host with the Host Baseline applied to the state "Incus initialised,
+# Control Room and Scratchpad Room running". Safe to run again at any point.
+
+say() { printf '==> %s\n' "$*"; }
+
+room_exists() {
+  incus info "$1" >/dev/null 2>&1
+}
+
+wait_for_room() {
+  local name=$1
+  local state
+  for _ in $(seq 1 120); do
+    state=$(incus exec "$name" -- systemctl is-system-running --wait 2>/dev/null || true)
+    case "$state" in
+      running | degraded) return 0 ;;
+    esac
+    sleep 2
+  done
+  echo "Server Room $name did not finish booting" >&2
+  return 1
+}
+
+ensure_api_listener() {
+  if [ "$(incus config get core.https_address)" != "$INCUS_LISTEN" ]; then
+    say "Serving the Incus API on the Server Room bridge only"
+    incus config set core.https_address "$INCUS_LISTEN"
+  fi
+}
+
+ensure_image() {
+  if ! incus image info "$ROOM_IMAGE_ALIAS" >/dev/null 2>&1; then
+    say "Importing the Server Room image $ROOM_IMAGE_ALIAS"
+    incus image import "$ROOM_IMAGE_METADATA" "$ROOM_IMAGE_ROOTFS" --alias "$ROOM_IMAGE_ALIAS"
+  fi
+}
+
+ensure_service_room() {
+  local name=$1 cpu=$2 memory=$3
+  if ! room_exists "$name"; then
+    say "Creating the $name room"
+    incus init "$ROOM_IMAGE_ALIAS" "$name" \
+      -c boot.autostart=true \
+      -c limits.cpu="$cpu" \
+      -c limits.memory="$memory" \
+      -c user.room.sleep=off
+  fi
+  if [ "$(incus list "$name" --format json | jq -r '.[0].status')" != "Running" ]; then
+    incus start "$name"
+  fi
+  wait_for_room "$name"
+}
+
+ensure_control_access() {
+  incus file push "$INCUS_CLIENT" control/usr/local/bin/incus --mode 0755
+  incus file push "$ROOM_COMMAND" control/usr/local/bin/room --mode 0755
+
+  incus exec control -- mkdir -p /root/.config/incus/servercerts
+  if ! incus exec control -- test -f /root/.config/incus/client.crt; then
+    incus exec control -- openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 -nodes \
+      -keyout /root/.config/incus/client.key -out /root/.config/incus/client.crt \
+      -days 3650 -subj /CN=control </dev/null
+  fi
+
+  local cert remotes fingerprint
+  cert=$(mktemp)
+  remotes=$(mktemp)
+  trap 'rm -f "$cert" "$remotes"' RETURN
+  incus file pull control/root/.config/incus/client.crt "$cert"
+  fingerprint=$(openssl x509 -in "$cert" -noout -fingerprint -sha256 | cut -d= -f2 | tr -d : | tr '[:upper:]' '[:lower:]')
+
+  if ! incus config trust list --format json | jq -e --arg f "$fingerprint" '.[] | select(.fingerprint == $f)' >/dev/null; then
+    say "Trusting the Control Room for the rooms project only"
+    incus config trust add-certificate "$cert" --name control --restricted --projects rooms
+  fi
+
+  incus file push /var/lib/incus/server.crt control/root/.config/incus/servercerts/host.crt
+  printf '%s\n' \
+    "default-remote: host" \
+    "remotes:" \
+    "  host:" \
+    "    addr: https://$INCUS_LISTEN" \
+    "    protocol: incus" \
+    "    auth_type: tls" \
+    "    project: rooms" \
+    "    public: false" >"$remotes"
+  incus file push "$remotes" control/root/.config/incus/config.yml
+}
+
+ensure_api_listener
+ensure_image
+ensure_service_room control 2 4GiB
+ensure_service_room scratchpad 2 4GiB
+ensure_control_access
+
+say "Done. Take a provider snapshot now, so you have a clean point to return to."

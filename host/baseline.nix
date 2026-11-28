@@ -3,7 +3,10 @@ let
   cfg = config.server;
 in
 {
-  imports = [ ./swap.nix ];
+  imports = [
+    ./swap.nix
+    ./incus.nix
+  ];
 
   options.server = {
     hostName = lib.mkOption {

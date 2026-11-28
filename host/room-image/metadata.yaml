@@ -1,0 +1,21 @@
+architecture: x86_64
+creation_date: 1794156270
+properties:
+  architecture: x86_64
+  description: Ubuntu 26.04 LTS server (20261108)
+  os: ubuntu
+  release: resolute
+templates:
+  /etc/hostname:
+    when:
+      - create
+      - copy
+    template: hostname.tpl
+  /etc/netplan/10-incus.yaml:
+    when:
+      - create
+    template: netplan.tpl
+  /etc/cloud/cloud-init.disabled:
+    when:
+      - create
+    template: empty.tpl
