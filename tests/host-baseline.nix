@@ -183,6 +183,32 @@ in
         host.fail("incus exec control -n -T -- incus delete --force --project default scratchpad")
         host.succeed("incus info control && incus info scratchpad")
 
+    def snapshots(name):
+        return [s["name"] for s in json.loads(host.succeed(f"incus query '/1.0/instances/{name}/snapshots?recursion=1&project=rooms'"))]
+
+    with subtest("the default policy takes nightly snapshots that expire"):
+        config = room_config("web1")["config"]
+        assert config["snapshots.schedule"] == "@daily" and config["snapshots.expiry"] == "7d", config
+        host.succeed("incus config set web1 snapshots.schedule='* * * * *' snapshots.expiry=2M --project rooms")
+        host.wait_until_succeeds("incus query '/1.0/instances/web1/snapshots?project=rooms' | grep -q nightly-", timeout=180)
+        first = next(n for n in snapshots("web1") if n.startswith("nightly-"))
+        host.wait_until_succeeds(f"! incus query '/1.0/instances/web1/snapshots?project=rooms' | grep -qF '/{first}?'", timeout=420)
+        host.succeed("incus config set web1 snapshots.schedule=@daily snapshots.expiry=7d --project rooms")
+
+    with subtest("the room command snapshots before it changes a room whose policy asks for it"):
+        before = set(snapshots("web1"))
+        room("set web1 --processes 400 --disk 3GiB")
+        taken = set(snapshots("web1")) - before
+        assert len(taken) == 1 and next(iter(taken)).startswith("before-set-"), taken
+        web1 = room_config("web1")
+        assert web1["config"]["limits.processes"] == "400", web1["config"]
+        assert web1["expanded_devices"]["root"]["size"] == "3GiB", web1["expanded_devices"]
+
+    with subtest("a room created with no snapshots gets none"):
+        assert "snapshots.schedule" not in room_config("web2")["config"], room_config("web2")["config"]
+        room("set web2 --processes 400")
+        assert snapshots("web2") == [], snapshots("web2")
+
     with subtest("delete leaves no room, snapshot or storage volume behind"):
         host.succeed("incus snapshot create web1 s0 --project rooms")
         room("delete web1")

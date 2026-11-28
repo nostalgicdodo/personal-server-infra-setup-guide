@@ -6,6 +6,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 
 DEFAULT_IMAGE = "ubuntu/26.04"
 NAME_PATTERN = re.compile(r"^[a-z][a-z0-9-]{0,61}[a-z0-9]$")
@@ -70,6 +71,23 @@ def ask_backup_policy(name):
     return parse_backup_answer(answer)
 
 
+def snapshot_settings(policy):
+    days = policy["nightly-keep-days"]
+    if days == "0":
+        return {}
+    return {"snapshots.schedule": "@daily", "snapshots.expiry": f"{days}d", "snapshots.pattern": "nightly-%d"}
+
+
+def snapshot_before_change(room, action):
+    config = room.get("config", {})
+    if config.get("user.room.backup.before-change") != "yes":
+        return
+    days = config.get("user.room.backup.nightly-keep-days", "0")
+    name = f"before-{action}-{time.strftime('%Y%m%d%H%M%S')}"
+    incus("snapshot", "create", room["name"], name, "--expiry", f"{days if days != '0' else '7'}d")
+    print(f"Snapshot {name} taken before {action}")
+
+
 def create(args):
     if not NAME_PATTERN.match(args.name):
         raise RoomError("names use lowercase letters, digits and hyphens, start with a letter and are at most 63 characters")
@@ -80,6 +98,7 @@ def create(args):
         "limits.processes": str(args.processes),
         "user.room.sleep": "on" if args.sleep else "off",
         **{f"user.room.backup.{key}": value for key, value in policy.items()},
+        **snapshot_settings(policy),
     }
     if args.app_port:
         config["user.room.app-port"] = str(args.app_port)
@@ -124,6 +143,23 @@ def list_rooms(_args):
         print("  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip())
 
 
+def set_caps(args):
+    room = find(args.name)
+    changes = {
+        key: str(value)
+        for key, value in (("limits.cpu", args.cpu), ("limits.memory", args.memory), ("limits.processes", args.processes))
+        if value is not None
+    }
+    if not changes and args.disk is None:
+        raise RoomError("nothing to change")
+    snapshot_before_change(room, "set")
+    if changes:
+        incus("config", "set", args.name, *(f"{key}={value}" for key, value in changes.items()))
+    if args.disk is not None:
+        incus("config", "device", "set", args.name, "root", f"size={args.disk}")
+    print(f"Updated {args.name}")
+
+
 def stop(args):
     find(args.name)
     incus("stop", args.name)
@@ -156,6 +192,14 @@ def parser():
     create_cmd.add_argument("--app-port", type=int, help="port the app listens on")
     create_cmd.add_argument("--sleep", action=argparse.BooleanOptionalAction, default=True, help="Auto-Sleep (default on)")
     create_cmd.set_defaults(func=create)
+
+    set_cmd = commands.add_parser("set", help="change a Server Room's caps")
+    set_cmd.add_argument("name")
+    set_cmd.add_argument("--cpu", type=int)
+    set_cmd.add_argument("--memory")
+    set_cmd.add_argument("--processes", type=int)
+    set_cmd.add_argument("--disk")
+    set_cmd.set_defaults(func=set_caps)
 
     commands.add_parser("list", help="list Server Rooms").set_defaults(func=list_rooms)
     for name, func, text in (
