@@ -39,7 +39,7 @@ let
       CADDY = "${caddy}/bin/caddy";
       CADDY_UNIT = "${./edge/caddy.service}";
       EDGE_ADDRESS = edgeAddress;
-      PREVIEW_DOMAIN = "previews.${cfg.domain}";
+      DOMAIN = cfg.domain;
       OWNER_KEYS = pkgs.writeText "owner-keys" (lib.concatLines config.server.ownerPublicKeys);
     };
     text = builtins.readFile ../bootstrap/bootstrap.sh;
@@ -55,7 +55,7 @@ let
     runtimeEnv = {
       HOST_ADDRESS = bridgeAddress;
       EDGE_ADDRESS = edgeAddress;
-      PREVIEW_DOMAIN = "previews.${cfg.domain}";
+      DOMAIN = cfg.domain;
       CADDY_GLOBAL = lib.optionalString (cfg.previewCertificates == "internal") "local_certs";
     };
     text = builtins.readFile ./edge/edge-sync.sh;

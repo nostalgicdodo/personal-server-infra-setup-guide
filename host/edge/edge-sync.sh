@@ -6,21 +6,31 @@ acl="room-isolation"
 
 rooms=$(incus list --project rooms --format json)
 
-targets=$(jq -c '[.[]
+targets=$(jq -c --arg domain "$DOMAIN" '[.[]
+  | .config as $config
   | {
       ip: ((.state.network.eth0.addresses // []) | map(select(.family == "inet")) | .[0].address),
-      port: (.config["user.room.app-port"] // ""),
-      previews: (.config | to_entries | map(select(.key | startswith("user.room.preview."))
-        | {label: (.key | ltrimstr("user.room.preview.")), hash: .value}
-        | select((.label | test("^[a-z0-9][a-z0-9-]*[a-z0-9]--[a-z0-9]+$")) and (.label | length) <= 63
-            and ((.label | split("--") | length) == 2) and ((.label | split("--") | .[0] | length) >= 3)
-            and (.hash | test("^\\$2[aby]\\$[0-9]{2}\\$[./A-Za-z0-9]{53}$")))))
+      port: ($config["user.room.app-port"] // ""),
+      sites: ($config | to_entries | map(
+          (.key | capture("^user\\.room\\.(?<kind>preview|staging)\\.(?<label>.*)$")) as $m
+          | select($m != null)
+          | {
+              kind: $m.kind,
+              label: $m.label,
+              hash: .value,
+              hosts: (["\($m.label).\($m.kind)s.\($domain)"]
+                + ([$config["user.room.\($m.kind)-domain.\($m.label)"] // empty]
+                  | map(select(test("^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$")))))
+            }
+          | select((.label | test("^[a-z0-9][a-z0-9-]*[a-z0-9]--[a-z0-9]+$")) and (.label | length) <= 63
+              and ((.label | split("--") | length) == 2) and ((.label | split("--") | .[0] | length) >= 3)
+              and (.hash | test("^\\$2[aby]\\$[0-9]{2}\\$[./A-Za-z0-9]{53}$")))))
     }
   | select(.ip != null and (.port | test("^[0-9]{1,5}$")) and (.port | tonumber) >= 1 and (.port | tonumber) <= 65535
-      and (.previews | length) > 0)]' <<<"$rooms")
+      and (.sites | length) > 0)]' <<<"$rooms")
 
 rules=$(jq -c --arg host "$HOST_ADDRESS" --arg edge "$EDGE_ADDRESS" '{
-  description: "Server Rooms accept only the Host, web traffic to the Edge Room, and the Edge Room on app ports with a Preview",
+  description: "Server Rooms accept only the Host, web traffic to the Edge Room, and the Edge Room on app ports with a Preview or Staging Site",
   config: {},
   egress: [],
   ingress: ([
@@ -42,9 +52,11 @@ fi
 
 incus exec edge -n -T -- systemctl is-active -q caddy 2>/dev/null || exit 0
 
-caddyfile=$(jq -r --arg global "$CADDY_GLOBAL" --arg domain "$PREVIEW_DOMAIN" '
-  [.[] as $t | $t.previews[] | {label, hash, ip: $t.ip, port: $t.port}] | unique_by(.label)
-  | "{\n\t\($global)\n}\n" + (map("\n\(.label).\($domain) {\n\tbasic_auth {\n\t\tpreview \(.hash)\n\t}\n\treverse_proxy \(.ip):\(.port)\n}\n") | join(""))' <<<"$targets")
+caddyfile=$(jq -r --arg global "$CADDY_GLOBAL" '
+  [.[] as $t | $t.sites[] | . + {ip: $t.ip, port: $t.port}] | unique_by(.kind, .label)
+  | [.[] | .hosts[] as $h | {h: $h, site: .}] | unique_by(.h) | group_by(.site.kind, .site.label)
+  | map(.[0].site + {hosts: map(.h)})
+  | "{\n\t\($global)\n}\n" + (map("\n\(.hosts | join(", ")) {\n\tbasic_auth {\n\t\t\(.kind) \(.hash)\n\t}\n\treverse_proxy \(.ip):\(.port)\n}\n") | join(""))' <<<"$targets")
 
 current=$(incus file pull edge/etc/caddy/Caddyfile - 2>/dev/null || true)
 if [ "$current" != "$caddyfile" ]; then
