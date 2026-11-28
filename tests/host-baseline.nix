@@ -301,7 +301,10 @@ in
             " incus list --project rooms; incus file pull edge/etc/caddy/Caddyfile -;"
             f" cat /var/lib/incus/networks/incusbr0/dnsmasq.hosts/rooms_{name}.eth0 /var/lib/incus/networks/incusbr0/dnsmasq.leases;"
             f" incus query /1.0/instances/{name}?project=rooms;"
-            f" timeout -s KILL 30 incus exec {name} --project rooms -n -T -- sh -c 'ip -4 addr; networkctl; journalctl -u systemd-networkd -n 30 --no-pager'"
+            " incus network acl show room-isolation; ps -o pid,lstart,args -C dnsmasq;"
+            " nft list ruleset | grep -n -i -E 'dhcp|udp dport 67|bootp|incus' | head -40;"
+            f" timeout -s KILL 60 incus exec {name} --project rooms -n -T -- sh -c 'networkctl renew eth0; sleep 15; ip -4 addr show eth0';"
+            f" incus restart {name} --project rooms; sleep 20; incus list {name} --project rooms -c 4 --format csv"
         )[1])
 
     def unit_state(name):
@@ -327,6 +330,11 @@ in
             " --memory 512MiB --disk 2GiB --app-port 8080 --sleep-after 20m"
         )
         host.wait_until_succeeds("timeout -s KILL 20 incus exec nap --project rooms -n -T -- true", timeout=180)
+        try:
+            host.wait_until_succeeds("incus list nap --project rooms -c 4 --format csv | grep -q 10.150.0.", timeout=90)
+        except Exception:
+            diagnose("nap")
+            raise
         in_room(
             "nap",
             "mkdir -p /srv && echo nap-page > /srv/index.html"
