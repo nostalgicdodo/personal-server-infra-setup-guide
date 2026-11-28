@@ -247,54 +247,6 @@ in
         room("preview add web1 demo-2 shop --password s3cret")
         host.wait_until_succeeds(f"incus query /1.0/network-acls/room-isolation | grep -qF '\"{web1_ip}\"'", timeout=60)
 
-    with subtest("Control Room cannot change the Host, the Control Room or the Scratchpad Room"):
-        host.fail("incus exec control -n -T -- incus config set core.https_address :9999")
-        host.fail("incus exec control -n -T -- incus launch ubuntu/26.04 priv -c security.privileged=true")
-        host.fail("incus exec control -n -T -- incus config device add web2 hostroot disk source=/ path=/mnt/host")
-        _, hidden = host.execute("incus exec control -n -T -- incus list --project default --format csv -c n 2>&1")
-        assert "control" not in hidden.split() and "scratchpad" not in hidden.split(), hidden
-        host.fail("incus exec control -n -T -- incus delete --force control")
-        host.fail("incus exec control -n -T -- incus delete --force --project default scratchpad")
-        host.fail("incus exec control -n -T -- incus delete --force --project default edge")
-        host.succeed("incus info control && incus info scratchpad")
-
-    def snapshots(name):
-        return [s["name"] for s in json.loads(host.succeed(f"incus query '/1.0/instances/{name}/snapshots?recursion=1&project=rooms'"))]
-
-    with subtest("the default policy takes nightly snapshots that expire"):
-        config = room_config("web1")["config"]
-        assert config["snapshots.schedule"] == "@daily" and config["snapshots.expiry"] == "7d", config
-        host.succeed("incus config set web1 snapshots.schedule='* * * * *' snapshots.expiry=2M --project rooms")
-        host.wait_until_succeeds("incus query '/1.0/instances/web1/snapshots?project=rooms' | grep -q nightly-", timeout=180)
-        first = next(n for n in snapshots("web1") if n.startswith("nightly-"))
-        host.wait_until_succeeds(f"! incus query '/1.0/instances/web1/snapshots?project=rooms' | grep -qF '/{first}?'", timeout=420)
-        host.succeed("incus config set web1 snapshots.schedule=@daily snapshots.expiry=7d --project rooms")
-
-    with subtest("the room command snapshots before it changes a room whose policy asks for it"):
-        before = set(snapshots("web1"))
-        room("set web1 --processes 400 --disk 3GiB")
-        taken = set(snapshots("web1")) - before
-        assert len(taken) == 1 and next(iter(taken)).startswith("before-set-"), taken
-        web1 = room_config("web1")
-        assert web1["config"]["limits.processes"] == "400", web1["config"]
-        assert web1["expanded_devices"]["root"]["size"] == "3GiB", web1["expanded_devices"]
-
-    with subtest("a room created with no snapshots gets none"):
-        assert "snapshots.schedule" not in room_config("web2")["config"], room_config("web2")["config"]
-        room("set web2 --processes 400")
-        assert snapshots("web2") == [], snapshots("web2")
-
-    with subtest("delete leaves no room, snapshot or storage volume behind"):
-        host.succeed("incus snapshot create web1 s0 --project rooms")
-        room("delete web1")
-        names = [i["name"] for i in json.loads(host.succeed("incus list --project rooms --format json"))]
-        assert "web1" not in names, names
-        volumes = json.loads(host.succeed("incus storage volume list default --project rooms --format json"))
-        assert not [v for v in volumes if v["name"].split("/")[0] == "web1"], volumes
-        host.fail("test -e /var/lib/incus/storage-pools/default/containers-snapshots/rooms_web1")
-        host.wait_until_succeeds(f"! incus query /1.0/network-acls/room-isolation | grep -qF '\"{web1_ip}\"'", timeout=60)
-        client.wait_until_fails(f"curl -sk -m 10 --resolve demo-2--shop.previews.test.invalid:443:{host_ip} https://demo-2--shop.previews.test.invalid/", timeout=120)
-
     def diagnose(name):
         print(host.execute(
             f"incus exec control -n -T -- sh -c 'systemctl status room-{name}; journalctl -u sablier -u room-{name} -n 60 --no-pager' 2>&1;"
@@ -321,7 +273,7 @@ in
             config = json.loads(host.succeed(f"incus query /1.0/instances/{name}"))["config"]
             assert config["user.room.sleep"] == "off", (name, config)
         units = host.succeed("incus exec control -n -T -- systemctl list-unit-files 'room-*.service' --no-legend")
-        assert [u for u in units.split() if u.startswith("room-")] == ["room-web2.service"], units
+        assert sorted(u for u in units.split() if u.startswith("room-")) == ["room-web1.service", "room-web2.service"], units
         assert room_config("web2")["config"]["user.room.sleep"] == "on"
 
     with subtest("an idle room stops after its timeout and a browser request shows the starting page, then the app"):
@@ -403,6 +355,61 @@ in
         room("delete nap")
         host.fail("incus exec control -n -T -- test -e /etc/systemd/system/room-nap.service")
         assert unit_state("nap") == "inactive", unit_state("nap")
+
+    with subtest("Control Room cannot change the Host, the Control Room or the Scratchpad Room"):
+        host.fail("incus exec control -n -T -- incus config set core.https_address :9999")
+        host.fail("incus exec control -n -T -- incus launch ubuntu/26.04 priv -c security.privileged=true")
+        host.fail("incus exec control -n -T -- incus config device add web2 hostroot disk source=/ path=/mnt/host")
+        _, hidden = host.execute("incus exec control -n -T -- incus list --project default --format csv -c n 2>&1")
+        assert "control" not in hidden.split() and "scratchpad" not in hidden.split(), hidden
+        host.fail("incus exec control -n -T -- incus delete --force control")
+        host.fail("incus exec control -n -T -- incus delete --force --project default scratchpad")
+        host.fail("incus exec control -n -T -- incus delete --force --project default edge")
+        host.succeed("incus info control && incus info scratchpad")
+
+    def snapshots(name):
+        return [s["name"] for s in json.loads(host.succeed(f"incus query '/1.0/instances/{name}/snapshots?recursion=1&project=rooms'"))]
+
+    with subtest("the default policy takes nightly snapshots that expire"):
+        config = room_config("web1")["config"]
+        assert config["snapshots.schedule"] == "@daily" and config["snapshots.expiry"] == "7d", config
+        host.succeed("incus config set web1 snapshots.schedule='* * * * *' snapshots.expiry=2M --project rooms")
+        host.wait_until_succeeds("incus query '/1.0/instances/web1/snapshots?project=rooms' | grep -q nightly-", timeout=180)
+        first = next(n for n in snapshots("web1") if n.startswith("nightly-"))
+        host.wait_until_succeeds(f"! incus query '/1.0/instances/web1/snapshots?project=rooms' | grep -qF '/{first}?'", timeout=420)
+        host.succeed("incus config set web1 snapshots.schedule=@daily snapshots.expiry=7d --project rooms")
+
+    with subtest("the room command snapshots before it changes a room whose policy asks for it"):
+        before = set(snapshots("web1"))
+        room("set web1 --processes 400 --disk 3GiB")
+        taken = set(snapshots("web1")) - before
+        assert len(taken) == 1 and next(iter(taken)).startswith("before-set-"), taken
+        web1 = room_config("web1")
+        assert web1["config"]["limits.processes"] == "400", web1["config"]
+        assert web1["expanded_devices"]["root"]["size"] == "3GiB", web1["expanded_devices"]
+
+    with subtest("a room created with no snapshots gets none"):
+        assert "snapshots.schedule" not in room_config("web2")["config"], room_config("web2")["config"]
+        room("set web2 --processes 400")
+        assert snapshots("web2") == [], snapshots("web2")
+
+    with subtest("delete leaves no room, snapshot or storage volume behind"):
+        host.succeed("incus snapshot create web1 s0 --project rooms")
+        room("delete web1")
+        names = [i["name"] for i in json.loads(host.succeed("incus list --project rooms --format json"))]
+        assert "web1" not in names, names
+        volumes = json.loads(host.succeed("incus storage volume list default --project rooms --format json"))
+        assert not [v for v in volumes if v["name"].split("/")[0] == "web1"], volumes
+        host.fail("test -e /var/lib/incus/storage-pools/default/containers-snapshots/rooms_web1")
+        host.wait_until_succeeds(f"! incus query /1.0/network-acls/room-isolation | grep -qF '\"{web1_ip}\"'", timeout=60)
+        client.wait_until_fails(f"curl -sk -m 10 --resolve demo-2--shop.previews.test.invalid:443:{host_ip} https://demo-2--shop.previews.test.invalid/", timeout=120)
+
+    with subtest("a room created after a delete gets an address"):
+        host.succeed("printf 'none\\n' | incus exec control -- room create late --memory 512MiB --disk 2GiB --no-sleep")
+        status, _ = host.execute("timeout 120 sh -c 'until incus list late --project rooms -c 4 --format csv | grep -q 10.150.0.; do sleep 2; done'")
+        if status != 0:
+            diagnose("late")
+        room("delete late")
 
     with subtest("Scratchpad Room is always on and has no Incus powers"):
         scratchpad = json.loads(host.succeed("incus query /1.0/instances/scratchpad"))
