@@ -7,7 +7,7 @@ let
 in
 {
   name = "host-baseline";
-  globalTimeout = 2400;
+  globalTimeout = 1500;
 
   nodes.host =
     { config, lib, ... }:
@@ -51,6 +51,12 @@ in
   testScript = ''
     import json
     import re
+
+    def without_terminal_stdin(execute):
+        return lambda command, *args, **kwargs: execute(f"exec </dev/null; {command}", *args, **kwargs)
+
+    for machine in machines:
+        setattr(machine, "execute", without_terminal_stdin(machine.execute))
 
     start_all()
     host.wait_for_open_port(22)
