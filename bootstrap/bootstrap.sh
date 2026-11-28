@@ -1,7 +1,15 @@
 # Takes a Host with the Host Baseline applied to the state "Incus initialised,
-# Control Room and Scratchpad Room running". Safe to run again at any point.
+# Control, Scratchpad and Edge Rooms running". Safe to run again at any point.
 
 say() { printf '==> %s\n' "$*"; }
+
+push_text() {
+  local file
+  file=$(mktemp)
+  printf '%s\n' "$1" >"$file"
+  incus file push "$file" "$2" --create-dirs
+  rm -f "$file"
+}
 
 room_exists() {
   incus info "$1" >/dev/null 2>&1
@@ -37,13 +45,14 @@ ensure_image() {
 
 ensure_service_room() {
   local name=$1 cpu=$2 memory=$3
+  shift 3
   if ! room_exists "$name"; then
     say "Creating the $name room"
     incus init "$ROOM_IMAGE_ALIAS" "$name" \
       -c boot.autostart=true \
       -c limits.cpu="$cpu" \
       -c limits.memory="$memory" \
-      -c user.room.sleep=off
+      -c user.room.sleep=off "$@"
   fi
   if [ "$(incus list "$name" --format json | jq -r '.[0].status')" != "Running" ]; then
     incus start "$name"
@@ -55,6 +64,8 @@ ensure_control_access() {
   incus file push "$INCUS_CLIENT" control/usr/local/bin/incus --mode 0755
   incus file push "$ROOM_COMMAND" control/usr/local/bin/room --mode 0755
   incus file push "$OWNER_KEYS" control/etc/room/owner-keys --create-dirs --mode 0644
+  incus file push "$CADDY" control/usr/local/bin/caddy --mode 0755
+  push_text "$PREVIEW_DOMAIN" control/etc/room/preview-domain
 
   incus exec control -- mkdir -p /root/.config/incus/servercerts
   if ! incus exec control -- test -f /root/.config/incus/client.crt; then
@@ -88,10 +99,32 @@ ensure_control_access() {
   incus file push "$remotes" control/root/.config/incus/config.yml
 }
 
+ensure_edge() {
+  incus file push "$CADDY" edge/usr/local/bin/caddy.new --mode 0755
+  incus exec edge -n -T -- mv -f /usr/local/bin/caddy.new /usr/local/bin/caddy
+  incus file push "$CADDY_UNIT" edge/etc/systemd/system/caddy.service
+  if ! incus exec edge -n -T -- test -f /etc/caddy/Caddyfile; then
+    push_text $'{\n}' edge/etc/caddy/Caddyfile
+  fi
+  incus exec edge -n -T -- systemctl daemon-reload
+  incus exec edge -n -T -- systemctl enable caddy
+  incus exec edge -n -T -- systemctl restart caddy
+  local port
+  for port in 80 443; do
+    if ! incus config device get edge "web-$port" listen >/dev/null 2>&1; then
+      say "Forwarding Host port $port into the Edge Room"
+      incus config device add edge "web-$port" proxy \
+        listen="tcp:0.0.0.0:$port" connect="tcp:$EDGE_ADDRESS:$port" nat=true
+    fi
+  done
+}
+
 ensure_api_listener
 ensure_image
 ensure_service_room control 2 4GiB
 ensure_service_room scratchpad 2 4GiB
+ensure_service_room edge 1 1GiB -d "eth0,ipv4.address=$EDGE_ADDRESS"
+ensure_edge
 ensure_control_access
 
 say "Done. Take a provider snapshot now, so you have a clean point to return to."

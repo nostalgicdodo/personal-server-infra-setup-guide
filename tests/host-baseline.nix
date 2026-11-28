@@ -20,6 +20,7 @@ in
         hostName = "host";
         domain = "test.invalid";
         timeZone = "Europe/Berlin";
+        previewCertificates = "internal";
         ownerUser = "owner";
         ownerPublicKeys = [ keys.snakeOilPublicKey ];
         inherit ramMiB;
@@ -43,6 +44,7 @@ in
       environment.systemPackages = [
         pkgs.nmap
         pkgs.sshpass
+        pkgs.curl
       ];
     };
 
@@ -114,16 +116,10 @@ in
     def room(command):
         return host.succeed(f"incus exec control -n -T -- room {command}")
 
-    def in_web1(command):
-        status, output = host.execute(f"timeout -s KILL 60 incus exec web1 --project rooms -n -T -- sh -c '{command}' 2>&1")
+    def in_room(name, command):
+        status, output = host.execute(f"timeout -s KILL 60 incus exec {name} --project rooms -n -T -- sh -c '{command}' 2>&1")
         if status != 0:
-            print(host.execute(
-                "cat /sys/fs/cgroup/lxc.payload.rooms_web1/memory.events /sys/fs/cgroup/lxc.payload.rooms_web1/memory.current;"
-                " ps -e -o pid,nlwp,stat,wchan:30,args --forest | grep -B2 -A40 'lxc monitor.*rooms_web1' | head -60;"
-                " journalctl -u incus --no-pager | tail -15",
-                timeout=120,
-            )[1])
-            raise Exception(f"{command} in web1 failed with {status}: {output}")
+            raise Exception(f"{command} in {name} failed with {status}: {output}")
         return output
 
     with subtest("bootstrap is idempotent"):
@@ -151,7 +147,7 @@ in
         assert config["limits.processes"] == "300", config
         assert web1["expanded_devices"]["root"]["size"] == "2GiB", web1["expanded_devices"]
         host.wait_until_succeeds("timeout -s KILL 20 incus exec web1 --project rooms -n -T -- true", timeout=180)
-        cpus = in_web1("nproc")
+        cpus = in_room("web1", "nproc")
         assert cpus.strip() == "1", cpus
 
     with subtest("create always asks for a backup policy and stores the answer"):
@@ -173,13 +169,13 @@ in
         assert rows["web2"][7] == "none", listing
 
     with subtest("stop keeps data and frees CPU and RAM; start brings it back"):
-        in_web1("echo kept > /root/marker")
+        in_room("web1", "echo kept > /root/marker")
         room("stop web1")
         state = json.loads(host.succeed("incus query /1.0/instances/web1/state?project=rooms"))
         assert state["status"] == "Stopped" and state["pid"] == 0 and state["processes"] in (0, -1), state
         room("start web1")
         host.wait_until_succeeds("timeout -s KILL 20 incus exec web1 --project rooms -n -T -- true", timeout=180)
-        assert in_web1("cat /root/marker").strip() == "kept"
+        assert in_room("web1", "cat /root/marker").strip() == "kept"
 
     with subtest("Owner moves a file to and from a room over SFTP through a port forward via the Host"):
         host.wait_until_succeeds("incus list web1 --project rooms -c 4 --format csv | grep -q 10.150.0.", timeout=120)
@@ -189,12 +185,51 @@ in
         client.succeed("printf 'put /tmp/up.txt /root/up.txt\\nget /root/up.txt /tmp/down.txt\\n' > /tmp/sftp-batch")
         client.wait_until_succeeds(f"sftp {ssh_opts} -i /root/id -P 2222 -b /tmp/sftp-batch root@localhost", timeout=120)
         assert client.succeed("cat /tmp/down.txt").strip() == "round-trip"
-        assert in_web1("cat /root/up.txt").strip() == "round-trip"
+        assert in_room("web1", "cat /root/up.txt").strip() == "round-trip"
 
     with subtest("no room's SSH port is reachable from outside the Host"):
         client.succeed("ip route replace 10.150.0.0/24 via $(getent ahostsv4 host | head -1 | cut -d' ' -f1)")
         client.fail(f"timeout 10 bash -c '</dev/tcp/{web1_ip}/22'")
         client.succeed("ip route del 10.150.0.0/24")
+
+    host_ip = client.succeed("getent ahostsv4 host | head -1 | cut -d' ' -f1").strip()
+    preview = "demo-1--shop.previews.test.invalid"
+    curl = f"curl -sk -m 10 --resolve {preview}:443:{host_ip}"
+
+    with subtest("Host ports 80 and 443 reach the Edge Room, with no proxy on the Host"):
+        host.succeed("systemctl stop listen-80 listen-443")
+        host.fail("ss -Hltn '( sport = :80 or sport = :443 )' | grep -q .")
+
+    with subtest("a Preview serves the room's app only with the right password"):
+        in_room("web1", "mkdir -p /srv && echo preview-page > /srv/index.html && systemd-run --unit app python3 -m http.server 8080 --directory /srv")
+        added = room("preview add web1 demo-1 shop --password s3cret")
+        assert f"https://{preview}" in added, added
+        client.wait_until_succeeds(f"{curl} -o /dev/null -w '%{{http_code}}' https://{preview}/ | grep -qx 401", timeout=180)
+        redirect = client.succeed(f"curl -s -m 10 -o /dev/null -w '%{{http_code}} %{{redirect_url}}' --resolve {preview}:80:{host_ip} http://{preview}/")
+        assert redirect.startswith("308 https://"), redirect
+        assert "preview-page" in client.wait_until_succeeds(f"{curl} -u preview:s3cret https://{preview}/", timeout=60)
+        assert client.succeed(f"{curl} -o /dev/null -w '%{{http_code}}' -u preview:wrong https://{preview}/").strip() == "401"
+        issuer = client.succeed(f"{curl} -v -o /dev/null https://{preview}/ 2>&1 | grep -i 'issuer:'")
+        assert "Caddy Local Authority" in issuer, issuer
+
+    with subtest("invalid Preview address labels are refused"):
+        for name, project in (("ab", "shop"), ("demo-1", "shop-1"), ("demo_1", "shop"), ("a" * 60, "shop"), ("ab-", "shop"), ("a--b", "shop")):
+            host.fail(f"incus exec control -n -T -- room preview add web1 {name} {project} --password x")
+
+    with subtest("rooms cannot reach each other; the Edge Room reaches only the declared app port"):
+        host.wait_until_succeeds(f"incus exec edge -n -T -- curl -s -m 5 http://{web1_ip}:8080/ | grep -q preview-page", timeout=60)
+        host.fail(f"timeout -s KILL 30 incus exec web2 --project rooms -n -T -- curl -s -m 5 http://{web1_ip}:8080/")
+        host.fail(f"timeout -s KILL 30 incus exec web2 --project rooms -n -T -- bash -c '</dev/tcp/{web1_ip}/22'")
+        host.fail(f"incus exec edge -n -T -- timeout 5 bash -c '</dev/tcp/{web1_ip}/22'")
+        control_ip = host.succeed("incus list control -c 4 --format csv").split()[0]
+        host.fail(f"timeout -s KILL 30 incus exec web2 --project rooms -n -T -- bash -c 'timeout 5 bash -c \"</dev/tcp/{control_ip}/22\"'")
+
+    with subtest("removing a Preview removes its route and network rule"):
+        room("preview remove web1 demo-1 shop")
+        client.wait_until_fails(f"{curl} https://{preview}/", timeout=120)
+        host.wait_until_succeeds(f"! incus query /1.0/network-acls/room-isolation | grep -qF '\"{web1_ip}\"'", timeout=60)
+        room("preview add web1 demo-2 shop --password s3cret")
+        host.wait_until_succeeds(f"incus query /1.0/network-acls/room-isolation | grep -qF '\"{web1_ip}\"'", timeout=60)
 
     with subtest("Control Room cannot change the Host, the Control Room or the Scratchpad Room"):
         host.fail("incus exec control -n -T -- incus config set core.https_address :9999")
@@ -204,6 +239,7 @@ in
         assert "control" not in hidden.split() and "scratchpad" not in hidden.split(), hidden
         host.fail("incus exec control -n -T -- incus delete --force control")
         host.fail("incus exec control -n -T -- incus delete --force --project default scratchpad")
+        host.fail("incus exec control -n -T -- incus delete --force --project default edge")
         host.succeed("incus info control && incus info scratchpad")
 
     def snapshots(name):
@@ -240,6 +276,8 @@ in
         volumes = json.loads(host.succeed("incus storage volume list default --project rooms --format json"))
         assert not [v for v in volumes if v["name"].split("/")[0] == "web1"], volumes
         host.fail("test -e /var/lib/incus/storage-pools/default/containers-snapshots/rooms_web1")
+        host.wait_until_succeeds(f"! incus query /1.0/network-acls/room-isolation | grep -qF '\"{web1_ip}\"'", timeout=60)
+        client.wait_until_fails(f"curl -sk -m 10 --resolve demo-2--shop.previews.test.invalid:443:{host_ip} https://demo-2--shop.previews.test.invalid/", timeout=120)
 
     with subtest("Scratchpad Room is always on and has no Incus powers"):
         scratchpad = json.loads(host.succeed("incus query /1.0/instances/scratchpad"))

@@ -2,6 +2,12 @@
 let
   cfg = config.server;
   bridgeAddress = "10.150.0.1";
+  edgeAddress = "10.150.0.2";
+  caddy = pkgs.caddy.overrideAttrs (old: {
+    env = (old.env or { }) // {
+      CGO_ENABLED = "0";
+    };
+  });
   roomImage = {
     alias = "ubuntu/26.04";
     metadata = pkgs.runCommand "ubuntu-26.04-incus-metadata.tar.xz" { } ''
@@ -30,12 +36,41 @@ let
       INCUS_CLIENT = "${pkgs.incus.client}/bin/incus";
       ROOM_COMMAND = "${../control-room/room}";
       INCUS_LISTEN = "${bridgeAddress}:8443";
+      CADDY = "${caddy}/bin/caddy";
+      CADDY_UNIT = "${./edge/caddy.service}";
+      EDGE_ADDRESS = edgeAddress;
+      PREVIEW_DOMAIN = "previews.${cfg.domain}";
       OWNER_KEYS = pkgs.writeText "owner-keys" (lib.concatLines config.server.ownerPublicKeys);
     };
     text = builtins.readFile ../bootstrap/bootstrap.sh;
   };
+  edgeSync = pkgs.writeShellApplication {
+    name = "edge-sync";
+    runtimeInputs = [
+      config.virtualisation.incus.package
+      pkgs.jq
+      pkgs.coreutils
+      pkgs.diffutils
+    ];
+    runtimeEnv = {
+      HOST_ADDRESS = bridgeAddress;
+      EDGE_ADDRESS = edgeAddress;
+      PREVIEW_DOMAIN = "previews.${cfg.domain}";
+      CADDY_GLOBAL = lib.optionalString (cfg.previewCertificates == "internal") "local_certs";
+    };
+    text = builtins.readFile ./edge/edge-sync.sh;
+  };
 in
 {
+  options.server.previewCertificates = lib.mkOption {
+    type = lib.types.enum [
+      "acme"
+      "internal"
+    ];
+    default = "acme";
+    description = "Where Preview certificates come from: Let's Encrypt (acme) or Caddy's own certificate authority (internal, for tests).";
+  };
+
   options.server.poolGiB = lib.mkOption {
     type = lib.types.ints.positive;
     default = cfg.diskGiB * 3 / 4;
@@ -54,7 +89,11 @@ in
             config = {
               "ipv4.address" = "${bridgeAddress}/24";
               "ipv4.nat" = "true";
+              "ipv4.dhcp.ranges" = "10.150.0.10-10.150.0.254";
               "ipv6.address" = "none";
+              "security.acls" = "room-isolation";
+              "security.acls.default.ingress.action" = "drop";
+              "security.acls.default.egress.action" = "allow";
             };
           }
         ];
@@ -73,6 +112,9 @@ in
               name = "eth0";
               network = "incusbr0";
               type = "nic";
+              "security.acls" = "room-isolation";
+              "security.acls.default.ingress.action" = "drop";
+              "security.acls.default.egress.action" = "allow";
             };
             root = {
               path = "/";
@@ -106,6 +148,7 @@ in
     networking.firewall.filterForward = true;
     networking.firewall.extraForwardRules = ''
       iifname "incusbr0" accept
+      ip daddr ${edgeAddress} tcp dport { 80, 443 } ct status dnat accept
     '';
 
     networking.firewall.interfaces.incusbr0 = {
@@ -119,6 +162,41 @@ in
       ];
     };
 
-    environment.systemPackages = [ bootstrap ];
+    environment.systemPackages = [
+      bootstrap
+      edgeSync
+    ];
+
+    systemd.services.room-isolation-acl = {
+      description = "Create the room-isolation network ACL before Incus applies its preseed";
+      after = [ "incus.service" ];
+      requires = [ "incus.service" ];
+      before = [ "incus-preseed.service" ];
+      requiredBy = [ "incus-preseed.service" ];
+      path = [ config.virtualisation.incus.package ];
+      script = "incus network acl show room-isolation >/dev/null 2>&1 || incus network acl create room-isolation";
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+      };
+    };
+
+    systemd.services.edge-sync = {
+      description = "Render Preview routes and room network rules from Server Room metadata";
+      after = [ "incus.service" ];
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${edgeSync}/bin/edge-sync";
+      };
+    };
+
+    systemd.timers.edge-sync = {
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnBootSec = "1min";
+        OnUnitActiveSec = "15s";
+        AccuracySec = "1s";
+      };
+    };
   };
 }
