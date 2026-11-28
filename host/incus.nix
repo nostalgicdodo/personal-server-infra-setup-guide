@@ -30,6 +30,7 @@ let
       INCUS_CLIENT = "${pkgs.incus.client}/bin/incus";
       ROOM_COMMAND = "${../control-room/room}";
       INCUS_LISTEN = "${bridgeAddress}:8443";
+      OWNER_KEYS = pkgs.writeText "owner-keys" (lib.concatLines config.server.ownerPublicKeys);
     };
     text = builtins.readFile ../bootstrap/bootstrap.sh;
   };
@@ -101,6 +102,11 @@ in
       "veth*"
       "incusbr*"
     ];
+
+    networking.firewall.filterForward = true;
+    networking.firewall.extraForwardRules = ''
+      iifname "incusbr0" accept
+    '';
 
     networking.firewall.interfaces.incusbr0 = {
       allowedTCPPorts = [

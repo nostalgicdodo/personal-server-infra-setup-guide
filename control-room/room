@@ -9,6 +9,7 @@ import sys
 import time
 
 DEFAULT_IMAGE = "ubuntu/26.04"
+OWNER_KEYS = "/etc/room/owner-keys"
 NAME_PATTERN = re.compile(r"^[a-z][a-z0-9-]{0,61}[a-z0-9]$")
 DEFAULT_BACKUP = {"before-change": "yes", "nightly-keep-days": "7", "provider": "yes"}
 NO_BACKUP = {"before-change": "no", "nightly-keep-days": "0", "provider": "no"}
@@ -26,7 +27,7 @@ class RoomError(Exception):
 
 
 def incus(*args, capture=True):
-    result = subprocess.run(["incus", *args], capture_output=capture, text=True)
+    result = subprocess.run(["incus", *args], stdin=subprocess.DEVNULL, capture_output=capture, text=True)
     if result.returncode != 0:
         raise RoomError((result.stderr or "").strip() or f"incus {' '.join(args)} failed")
     return result.stdout
@@ -104,6 +105,8 @@ def create(args):
         config["user.room.app-port"] = str(args.app_port)
     flags = [item for key, value in config.items() for item in ("-c", f"{key}={value}")]
     incus("launch", args.image, args.name, *flags, "-d", f"root,size={args.disk}", capture=False)
+    incus("file", "push", OWNER_KEYS, f"{args.name}/root/.ssh/authorized_keys", "--create-dirs", "--mode", "0600")
+    incus("exec", args.name, "--", "ssh-keygen", "-A")
     print(f"Created {args.name}")
 
 
@@ -121,8 +124,14 @@ def backup_summary(config):
     return ",".join(parts) or "none"
 
 
+def address(room):
+    eth0 = ((room.get("state") or {}).get("network") or {}).get("eth0", {})
+    found = [a["address"] for a in eth0.get("addresses", []) if a.get("family") == "inet"]
+    return found[0] if found else "-"
+
+
 def list_rooms(_args):
-    rows = [("NAME", "STATE", "CPU", "MEMORY", "PROCESSES", "DISK", "SLEEP", "BACKUP")]
+    rows = [("NAME", "STATE", "CPU", "MEMORY", "PROCESSES", "DISK", "SLEEP", "BACKUP", "ADDRESS")]
     for room in sorted(all_rooms(), key=lambda i: i["name"]):
         config = room.get("config", {})
         root_disk = room.get("expanded_devices", {}).get("root", {})
@@ -136,6 +145,7 @@ def list_rooms(_args):
                 root_disk.get("size", "-"),
                 config.get("user.room.sleep", "-"),
                 backup_summary(config),
+                address(room),
             )
         )
     widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
