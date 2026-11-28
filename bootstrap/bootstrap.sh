@@ -65,7 +65,7 @@ ensure_control_access() {
   incus file push "$ROOM_COMMAND" control/usr/local/bin/room --mode 0755
   incus file push "$OWNER_KEYS" control/etc/room/owner-keys --create-dirs --mode 0644
   incus file push "$CADDY" control/usr/local/bin/caddy --mode 0755
-  push_text "$PREVIEW_DOMAIN" control/etc/room/preview-domain
+  push_text "$DOMAIN" control/etc/room/domain
 
   incus exec control -- mkdir -p /root/.config/incus/servercerts
   if ! incus exec control -- test -f /root/.config/incus/client.crt; then

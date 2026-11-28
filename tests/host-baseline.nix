@@ -216,6 +216,21 @@ in
         for name, project in (("ab", "shop"), ("demo-1", "shop-1"), ("demo_1", "shop"), ("a" * 60, "shop"), ("ab-", "shop"), ("a--b", "shop")):
             host.fail(f"incus exec control -n -T -- room preview add web1 {name} {project} --password x")
 
+    with subtest("a Staging Site serves the app at its own address and at the client's domain"):
+        staging = "acme-1--site.stagings.test.invalid"
+        added = room("staging add web1 acme-1 site --password st4ge --domain www.client.test")
+        assert f"https://{staging}" in added and "*.stagings.test.invalid" in added, added
+        assert f"www.client.test CNAME {staging}" in added, added
+        for address in (staging, "www.client.test"):
+            site = f"curl -sk -m 10 --resolve {address}:443:{host_ip} https://{address}/"
+            client.wait_until_succeeds(f"{site} -o /dev/null -w '%{{http_code}}' | grep -qx 401", timeout=180)
+            assert "preview-page" in client.succeed(f"{site} -u staging:st4ge")
+        for name, project in (("ab", "site"), ("acme_1", "site"), ("acme-1", "si-te")):
+            host.fail(f"incus exec control -n -T -- room staging add web1 {name} {project} --password x")
+        host.fail("incus exec control -n -T -- room staging add web1 acme-2 site --password x --domain 'bad domain'")
+        room("staging remove web1 acme-1 site")
+        client.wait_until_fails(f"curl -sk -m 10 --resolve www.client.test:443:{host_ip} https://www.client.test/", timeout=120)
+
     with subtest("rooms cannot reach each other; the Edge Room reaches only the declared app port"):
         host.wait_until_succeeds(f"incus exec edge -n -T -- curl -s -m 5 http://{web1_ip}:8080/ | grep -q preview-page", timeout=60)
         host.fail(f"timeout -s KILL 30 incus exec web2 --project rooms -n -T -- curl -s -m 5 http://{web1_ip}:8080/")
