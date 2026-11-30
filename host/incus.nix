@@ -106,7 +106,7 @@ in
             config = {
               "ipv4.address" = "${bridgeAddress}/24";
               "ipv4.nat" = "true";
-              "ipv4.dhcp.ranges" = "10.150.0.10-10.150.0.254";
+              "ipv4.dhcp.ranges" = "10.150.0.10-10.150.0.99";
               "ipv6.address" = "none";
               "security.acls" = "room-isolation";
               "security.acls.default.ingress.action" = "drop";

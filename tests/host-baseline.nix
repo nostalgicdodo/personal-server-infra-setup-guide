@@ -206,7 +206,7 @@ in
                 status, _ = host.execute("for i in $(seq 1 40); do incus list web1 --project rooms -c 4 --format csv | grep -q 10.150.0. && exit 0; sleep 1; done; exit 1")
                 print(f"web1 got an address after {what}:", status == 0)
             got_address("stopping OpenCode and reconfiguring eth0")
-            host.execute("systemd-run --unit=dhcp-capture -p RuntimeMaxSec=30 sh -c 'tcpdump -lni any -e -c 30 udp port 67 or udp port 68 > /tmp/dhcp.txt 2>&1'")
+            host.execute("systemd-run --unit=dhcp-capture -p RuntimeMaxSec=30 sh -c '/run/current-system/sw/bin/tcpdump -lni any -e -c 30 udp port 67 or udp port 68 > /tmp/dhcp.txt 2>&1'")
             host.execute("sleep 2; timeout -s KILL 20 incus exec web1 --project rooms -n -T -- networkctl reconfigure eth0; sleep 15")
             print("DHCP packets seen on the Host:", host.execute("cat /tmp/dhcp.txt")[1])
             host.execute("timeout -s KILL 30 incus config device override web1 eth0 --project rooms security.acls= 2>&1")
