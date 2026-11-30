@@ -183,6 +183,18 @@ in
         assert room_config("web2")["config"]["user.room.backup.before-change"] == "no"
 
     with subtest("list shows state, caps, sleep policy and backup policy"):
+        try:
+            host.wait_until_succeeds("test $(incus list --project rooms -c 4 --format csv | grep -c 10.150.0.) -ge 2", timeout=180)
+        except Exception:
+            for command in [
+                "free -m",
+                "incus exec control -n -T -- sh -c 'ps -eo pid,pcpu,rss,comm --sort=-pcpu | head'",
+                "cat /var/lib/incus/networks/incusbr0/dnsmasq.leases",
+                "journalctl -u incus --no-pager -n 30 | grep -i dnsmasq",
+                "incus exec web1 --project rooms -n -T -- sh -c 'networkctl status eth0 --no-pager; journalctl -u systemd-networkd --no-pager -n 30'",
+            ]:
+                print(command, host.execute(f"timeout -s KILL 30 {command} 2>&1")[1])
+            raise
         listing = room("list")
         rows = {line.split()[0]: line.split() for line in listing.splitlines()[1:]}
         assert rows["web1"][:8] == ["web1", "Running", "1", "512MiB", "300", "2GiB", "on", "before-change,nightly:7d,provider"], listing
