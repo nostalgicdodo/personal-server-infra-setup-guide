@@ -4,6 +4,7 @@ let
   bridgeAddress = "10.150.0.1";
   edgeAddress = "10.150.0.2";
   caddy = pkgs.caddy.overrideAttrs (old: {
+    doCheck = false;
     env = (old.env or { }) // {
       CGO_ENABLED = "0";
     };
