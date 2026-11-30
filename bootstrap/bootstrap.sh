@@ -143,6 +143,7 @@ ensure_agents() {
   incus exec control -n -T -- systemctl restart opencode
 
   incus file push "$OWNER_KEYS" control/root/.ssh/authorized_keys --create-dirs --mode 0600
+  incus exec control -n -T -- ssh-keygen -A
   if ! incus exec control -n -T -- test -f /root/.ssh/deploy_key; then
     say "Creating the deploy key for this repo"
     incus exec control -n -T -- sh -c 'umask 077 && mkdir -p /root/.ssh && ssh-keygen -q -t ed25519 -N "" -C "control-room deploy key" -f /root/.ssh/deploy_key'
