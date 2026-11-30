@@ -263,7 +263,7 @@ in
     with subtest("the default policy takes nightly snapshots that expire"):
         config = room_config("web1")["config"]
         assert config["snapshots.schedule"] == "@daily" and config["snapshots.expiry"] == "7d", config
-        host.succeed("incus config set web1 snapshots.schedule='* * * * *' snapshots.expiry=2M --project rooms")
+        host.succeed("incus config set web1 snapshots.schedule='* * * * *' snapshots.expiry=1M --project rooms")
         host.wait_until_succeeds("incus query '/1.0/instances/web1/snapshots?project=rooms' | grep -q nightly-", timeout=180)
         first = next(n for n in snapshots("web1") if n.startswith("nightly-"))
         host.wait_until_succeeds(f"! incus query '/1.0/instances/web1/snapshots?project=rooms' | grep -qF '/{first}?'", timeout=420)
