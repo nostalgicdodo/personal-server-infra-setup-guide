@@ -34,7 +34,7 @@ in
       users.users.root.openssh.authorizedKeys.keys = [ keys.snakeOilPublicKey ];
       users.users.${config.server.ownerUser}.initialPassword = "correct-horse";
 
-      environment.systemPackages = [ pkgs.socat pkgs.tcpdump ];
+      environment.systemPackages = [ pkgs.socat ];
       system.autoUpgrade.enable = pkgs.lib.mkForce false;
     };
 
@@ -183,41 +183,7 @@ in
         assert room_config("web2")["config"]["user.room.backup.before-change"] == "no"
 
     with subtest("list shows state, caps, sleep policy and backup policy"):
-        try:
-            host.wait_until_succeeds("test $(incus list --project rooms -c 4 --format csv | grep -c 10.150.0.) -ge 2", timeout=180)
-        except Exception:
-            for command in [
-                "free -m",
-                "incus exec control -n -T -- sh -c 'ps -eo pid,pcpu,rss,comm --sort=-pcpu | head'",
-                "cat /var/lib/incus/networks/incusbr0/dnsmasq.leases",
-                "journalctl -u incus --no-pager -n 30 | grep -i dnsmasq",
-                "incus exec web1 --project rooms -n -T -- sh -c 'networkctl status eth0 --no-pager; journalctl -u systemd-networkd --no-pager -n 30'",
-            ]:
-                print(command, host.execute(f"timeout -s KILL 30 {command} 2>&1")[1])
-            for command in [
-                "nft list ruleset | grep -nE 'dport (67|bootps)|sport (67|bootps)|incusbr0' | head -40",
-                "incus network acl show room-isolation",
-                "journalctl -u edge-sync --no-pager -n 200 | grep -ciE 'acl|rule'",
-                "incus exec control -n -T -- systemctl stop opencode",
-                "incus exec web1 --project rooms -n -T -- networkctl reconfigure eth0",
-            ]:
-                print(command, host.execute(f"timeout -s KILL 30 {command} 2>&1")[1])
-            def got_address(what):
-                status, _ = host.execute("for i in $(seq 1 40); do incus list web1 --project rooms -c 4 --format csv | grep -q 10.150.0. && exit 0; sleep 1; done; exit 1")
-                print(f"web1 got an address after {what}:", status == 0)
-            got_address("stopping OpenCode and reconfiguring eth0")
-            host.execute("systemd-run --unit=dhcp-capture -p RuntimeMaxSec=30 sh -c '/run/current-system/sw/bin/tcpdump -lni any -e -c 30 udp port 67 or udp port 68 > /tmp/dhcp.txt 2>&1'")
-            host.execute("sleep 2; timeout -s KILL 20 incus exec web1 --project rooms -n -T -- networkctl reconfigure eth0; sleep 15")
-            print("DHCP packets seen on the Host:", host.execute("cat /tmp/dhcp.txt")[1])
-            host.execute("timeout -s KILL 30 incus config device override web1 eth0 --project rooms security.acls= 2>&1")
-            host.execute("timeout -s KILL 20 incus exec web1 --project rooms -n -T -- networkctl reconfigure eth0")
-            got_address("removing the network rules from its eth0")
-            host.execute("timeout -s KILL 30 incus network set incusbr0 raw.dnsmasq=log-dhcp")
-            host.execute("timeout -s KILL 20 incus exec web2 --project rooms -n -T -- networkctl reconfigure eth0; sleep 20")
-            print("ACL updates by edge-sync:", host.execute("journalctl --no-pager | grep -c 'network-acls/room-isolation'")[1])
-            print("dnsmasq DHCP log:", host.execute("journalctl --no-pager -n 400 | grep -i 'dnsmasq-dhcp' | grep -v ' read ' | tail -20")[1])
-            print("Control Room view:", host.execute("incus exec control -n -T -- sh -c 'ip -4 addr; ip route; ss -lunp' 2>&1")[1])
-            raise
+        host.wait_until_succeeds("test $(incus list --project rooms -c 4 --format csv | grep -c 10.150.0.) -ge 2", timeout=180)
         listing = room("list")
         rows = {line.split()[0]: line.split() for line in listing.splitlines()[1:]}
         assert rows["web1"][:8] == ["web1", "Running", "1", "512MiB", "300", "2GiB", "on", "before-change,nightly:7d,provider"], listing
