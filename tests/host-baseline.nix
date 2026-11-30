@@ -125,6 +125,8 @@ in
     with subtest("bootstrap is idempotent"):
         host.wait_for_unit("incus-preseed.service")
         host.succeed("server-bootstrap")
+        for name in ["control", "scratchpad", "edge"]:
+            host.fail(f"incus exec {name} -n -T -- systemctl is-failed -q systemd-networkd-wait-online.service")
         first = room_state()
         host.succeed("server-bootstrap")
         assert room_state() == first, f"{first}\n!=\n{room_state()}"

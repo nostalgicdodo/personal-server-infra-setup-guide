@@ -169,6 +169,16 @@ in
       ip daddr ${edgeAddress} tcp dport { 80, 443 } ct status dnat accept
     '';
 
+    networking.nftables.tables.room-dhcp = {
+      family = "bridge";
+      content = ''
+        chain prerouting {
+          type filter hook prerouting priority -350; policy accept;
+          meta ibrname "incusbr0" ether type ip udp sport 68 udp dport 67 notrack
+        }
+      '';
+    };
+
     networking.firewall.interfaces.incusbr0 = {
       allowedTCPPorts = [
         53
