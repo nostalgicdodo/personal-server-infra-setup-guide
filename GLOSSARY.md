@@ -4,35 +4,52 @@ A template for rented VPS (Virtual Private Server) machines that host personal p
 
 ## Language
 
-### Server Rooms
+### Virtual Spaces
 
-**Server Room**:
+**Virtual Space**:
 One isolated unit that owns everything for one purpose, with its own capped share of CPU, RAM and disk. Deleting it leaves no trace on the host.
-_Avoid_: Bucket (the former name), container, instance, box, sandbox, environment, VM. Named kinds drop "Server", as in Control Room. "Storage bucket" always means the Incus object-storage feature, never a Server Room.
+Every Virtual Space has a unique name. "Space" alone is its short form, and named kinds use it, as in Control Space.
+_Avoid_: Server Room and Bucket (former names), room, container, instance, box, sandbox, environment, VM, project space ("project" is an Incus term; say "a project's space"). "Storage bucket" always means the Incus object-storage feature, never a Virtual Space.
 
-**Stopped Room**:
-A Server Room that keeps its data but holds no CPU or RAM, so those can go to other Server Rooms.
-_Avoid_: Paused, suspended, off
+**Stopped Space**:
+A Virtual Space that keeps its data but holds no CPU or RAM, so those can go to other Virtual Spaces.
+_Avoid_: Stopped Room (former name), paused, suspended, off
 
 **Auto-Sleep**:
-A Server Room policy: stop the Server Room after a set idle time and start it again on its next incoming request.
+A Virtual Space policy: stop the Virtual Space after a set idle time and start it again on its next incoming request.
 _Avoid_: Scale to zero, hibernate, suspend
 
-**Control Room**:
-The one Server Room allowed to operate on other Server Rooms. It is where AI agents that manage the server run.
-_Avoid_: Admin room, root room, control panel
+**Control Space**:
+The one Virtual Space allowed to operate on other Virtual Spaces. It is where AI agents that manage the server run.
+_Avoid_: Control Room (former name), admin space, control panel
 
-**Scratchpad Room**:
-A stateful Server Room where the Owner installs and tries anything by hand. It has no powers over other Server Rooms.
-_Avoid_: Playground, sandbox, dev box
+**Personal Space**:
+A stateful Virtual Space where the Owner installs and tries anything by hand. It has no powers over other Virtual Spaces.
+_Avoid_: Scratchpad Room (former name), playground, sandbox, dev box
 
-**Edge Room**:
-The one Server Room that receives web traffic from the internet and passes each request to the Server Room that serves it.
-_Avoid_: Proxy room, gateway, NGINX room
+**Edge Space**:
+The one Virtual Space that receives web traffic from the internet and passes each request to the Virtual Space that serves it.
+_Avoid_: Edge Room (former name), proxy space, gateway
 
-**Shared Service Room**:
-A Server Room whose service other Server Rooms use over the network instead of running their own copy. The Edge Room is one.
-_Avoid_: Common room, tool room
+**Shared Service Space**:
+A Virtual Space whose service other Virtual Spaces use over the network instead of running their own copy. The Edge Space is one.
+_Avoid_: Shared Service Room (former name), common space
+
+**Scratch Space**:
+A throwaway Virtual Space that an agent creates for its own trials and deletes when it's done. Stopping it deletes it, and it is deleted on its own once its Lease runs out.
+_Avoid_: Experiment Room, ephemeral room, temp space, sandbox. Not the Personal Space, which belongs to the Owner.
+
+**Lease**:
+How long a Scratch Space may go unused before it is deleted. Every use of the space starts it again.
+_Avoid_: TTL, timeout, expiry
+
+**Boost**:
+A temporary rise in a Virtual Space's CPU or RAM caps that reverts on its own after a set time, for example while a build runs.
+_Avoid_: Resize, burst, scale-up
+
+**Template**:
+A named set of tools that a new Virtual Space can start with already installed, such as "node" or "python".
+_Avoid_: Image (the Incus term for what a Template is cached as), recipe, preset, base
 
 **Preview**:
 A password-protected public address for a work-in-progress build of a project, shared with others before release.
@@ -55,11 +72,11 @@ _Avoid_: Provider profile, driver, plugin
 ### Host
 
 **Host**:
-The VPS operating system itself, outside every Server Room.
-_Avoid_: Server (ambiguous with the services inside Server Rooms), machine
+The VPS operating system itself, outside every Virtual Space.
+_Avoid_: Server (ambiguous with the services inside Virtual Spaces), machine
 
 **Host Baseline**:
-The short, written list of things allowed to live on the Host outside any Server Room. It is installed and removed as one unit.
+The short, written list of things allowed to live on the Host outside any Virtual Space. It is installed and removed as one unit.
 _Avoid_: Global install, base layer
 
 **Factory Reset**:
