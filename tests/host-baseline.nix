@@ -194,6 +194,16 @@ in
                 "incus exec web1 --project rooms -n -T -- sh -c 'networkctl status eth0 --no-pager; journalctl -u systemd-networkd --no-pager -n 30'",
             ]:
                 print(command, host.execute(f"timeout -s KILL 30 {command} 2>&1")[1])
+            for command in [
+                "nft list ruleset | grep -nE 'dport (67|bootps)|sport (67|bootps)|incusbr0' | head -40",
+                "incus network acl show room-isolation",
+                "journalctl -u edge-sync --no-pager -n 200 | grep -ciE 'acl|rule'",
+                "incus exec control -n -T -- systemctl stop opencode",
+                "incus exec web1 --project rooms -n -T -- networkctl reconfigure eth0",
+            ]:
+                print(command, host.execute(f"timeout -s KILL 30 {command} 2>&1")[1])
+            status, _ = host.execute("for i in $(seq 1 60); do incus list web1 --project rooms -c 4 --format csv | grep -q 10.150.0. && exit 0; sleep 1; done; exit 1")
+            print("web1 got an address after stopping OpenCode and reconfiguring eth0:", status == 0)
             raise
         listing = room("list")
         rows = {line.split()[0]: line.split() for line in listing.splitlines()[1:]}
