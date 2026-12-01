@@ -27,7 +27,10 @@ SABLIER = "http://127.0.0.1:10000"
 UNIT_DIR = "/etc/systemd/system"
 SLEEP_AFTER = re.compile(r"^[1-9][0-9]{0,4}[smh]$")
 HEALTH_PATH = re.compile(r"^/[A-Za-z0-9._~/?=&%-]*$")
-NAME_PATTERN = re.compile(r"^[a-z][a-z0-9-]{0,61}[a-z0-9]$")
+NAME_PATTERN = re.compile(r"^(?!.*--)[a-z][a-z0-9-]{0,61}[a-z0-9]$")
+DURATION = re.compile(r"^([1-9][0-9]{0,5})([smh])$")
+MAX_LEASE = 24 * 3600
+LEASE_REFRESH = 60
 DEFAULT_BACKUP = {"before-change": "yes", "nightly-keep-days": "7", "provider": "yes"}
 NO_BACKUP = {"before-change": "no", "nightly-keep-days": "0", "provider": "no"}
 BACKUP_PROMPT = (
@@ -104,6 +107,41 @@ def snapshot_before_change(space, action):
     name = f"before-{action}-{time.strftime('%Y%m%d%H%M%S')}"
     incus("snapshot", "create", space["name"], name, "--expiry", f"{days if days != '0' else '7'}d")
     print(f"Snapshot {name} taken before {action}")
+
+
+def is_scratch(space):
+    return bool(space.get("ephemeral"))
+
+
+def lease_seconds(lease):
+    match = DURATION.match(lease or "")
+    if not match:
+        raise SpaceError("a Lease is a number and s, m or h, such as 90m")
+    seconds = int(match.group(1)) * {"s": 1, "m": 60, "h": 3600}[match.group(2)]
+    if seconds > MAX_LEASE:
+        raise SpaceError("a Lease can be at most 24 hours")
+    return seconds
+
+
+def lease_until(lease):
+    return str(int(time.time()) + lease_seconds(lease))
+
+
+def renew_lease(space, lease=None):
+    if not is_scratch(space):
+        return
+    lease = lease or space.get("config", {}).get("user.space.lease", "90m")
+    incus("config", "set", space["name"], f"user.space.lease={lease}", f"user.space.lease-until={lease_until(lease)}")
+
+
+def time_left(space):
+    if not is_scratch(space):
+        return "-"
+    try:
+        left = int(space["config"]["user.space.lease-until"]) - int(time.time())
+    except (KeyError, ValueError):
+        return "expired"
+    return f"{left // 60}m" if left > 0 else "expired"
 
 
 def unit_name(name):
@@ -231,9 +269,23 @@ def pin_address(name, ip):
           " && chmod 600 /etc/netplan/10-incus.yaml && netplan apply")
 
 
+def check_name(name):
+    if not NAME_PATTERN.match(name):
+        raise SpaceError("names use lowercase letters, digits and single hyphens, start with a letter, end with a letter or digit and are at most 63 characters")
+
+
 def create(args):
-    if not NAME_PATTERN.match(args.name):
-        raise SpaceError("names use lowercase letters, digits and hyphens, start with a letter and are at most 63 characters")
+    check_name(args.name)
+    if args.scratch:
+        create_scratch(args)
+        return
+    if args.lease is not None or args.note is not None:
+        raise SpaceError("--lease and --note are for Scratch Spaces; add --scratch")
+    args.cpu = args.cpu or 1
+    args.memory = args.memory or "1GiB"
+    args.disk = args.disk or "10GiB"
+    if args.sleep is None:
+        args.sleep = True
     sleep = sleep_settings(args)
     if args.service_port:
         sleep["user.space.sleep"] = "with-consumers"
@@ -269,6 +321,74 @@ def create(args):
     elif args.uses:
         systemctl("start", "--no-block", unit_name(args.name))
     print(f"Created {args.name}")
+
+
+def create_scratch(args):
+    if args.service_port or args.uses or args.app_port or args.sleep is not None or args.sleep_after or args.sleep_wait or args.health_path:
+        raise SpaceError("a Scratch Space takes only caps, --image, --lease and --note; it never sleeps, serves or uses other spaces")
+    if not args.note:
+        raise SpaceError("a Scratch Space needs --note naming the thread it belongs to")
+    lease = args.lease or "90m"
+    config = {
+        "limits.cpu": str(args.cpu or 2),
+        "limits.memory": args.memory or "4GiB",
+        "limits.processes": str(args.processes),
+        "user.space.note": args.note,
+        "user.space.lease": lease,
+        "user.space.lease-until": lease_until(lease),
+        **{f"user.space.backup.{key}": value for key, value in NO_BACKUP.items()},
+    }
+    flags = [item for key, value in config.items() for item in ("-c", f"{key}={value}")]
+    ip = free_address()
+    incus("launch", args.image, args.name, "--ephemeral", *flags, "-d", f"root,size={args.disk or '20GiB'}",
+          "-d", f"eth0,ipv4.address={ip}")
+    pin_address(args.name, ip)
+    renew_lease(find(args.name))
+    print(args.name)
+    print(f"Run commands: space exec {args.name} -- COMMAND")
+    print(f"Copy files in: space push {args.name} LOCAL_PATH SPACE_PATH")
+
+
+def exec_in(args):
+    space = find(args.name)
+    renew_lease(space)
+    command = args.command[1:] if args.command[:1] == ["--"] else args.command
+    if not command:
+        raise SpaceError("give a command after --")
+    process = subprocess.Popen(["incus", "exec", args.name, "--", *command])
+    while True:
+        try:
+            code = process.wait(timeout=LEASE_REFRESH)
+            break
+        except subprocess.TimeoutExpired:
+            renew_lease(space)
+    renew_lease(space)
+    sys.exit(code)
+
+
+def push(args):
+    space = find(args.name)
+    renew_lease(space)
+    recursive = ["--recursive"] if os.path.isdir(args.source) else []
+    incus("file", "push", *recursive, "--create-dirs", args.source, f"{args.name}/{args.target.lstrip('/')}", capture=False)
+    renew_lease(space)
+
+
+def extend(args):
+    space = find(args.name)
+    if not is_scratch(space):
+        raise SpaceError(f"{args.name} is not a Scratch Space; only Scratch Spaces have a Lease")
+    renew_lease(space, args.lease)
+    print(f"{args.name} now has {time_left(find(args.name))} left")
+
+
+def expire(_args):
+    for space in all_spaces():
+        if is_scratch(space) and time_left(space) == "expired":
+            try:
+                delete(argparse.Namespace(name=space["name"]))
+            except SpaceError as error:
+                print(f"space: {error}", file=sys.stderr)
 
 
 def app_ready(space):
@@ -348,7 +468,7 @@ def address(space):
 
 
 def list_spaces(_args):
-    rows = [("NAME", "STATE", "CPU", "MEMORY", "PROCESSES", "DISK", "SLEEP", "BACKUP", "ADDRESS")]
+    rows = [("NAME", "STATE", "CPU", "MEMORY", "PROCESSES", "DISK", "SLEEP", "BACKUP", "ADDRESS", "LEASE", "NOTE")]
     for space in sorted(all_spaces(), key=lambda i: i["name"]):
         config = space.get("config", {})
         root_disk = space.get("expanded_devices", {}).get("root", {})
@@ -363,6 +483,8 @@ def list_spaces(_args):
                 config.get("user.space.sleep", "-"),
                 backup_summary(config),
                 address(space),
+                time_left(space),
+                config.get("user.space.note", "-"),
             )
         )
     widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
@@ -378,6 +500,8 @@ def set_caps(args):
         if value is not None
     }
     changes.update(sleep_settings(args))
+    if is_scratch(space) and any(not key.startswith("limits.") for key in changes):
+        raise SpaceError(f"{args.name} is a Scratch Space; it never sleeps")
     if "user.space.service-port" in space.get("config", {}) and args.sleep is not None:
         raise SpaceError(f"{args.name} is a Shared Service Space; it sleeps when its last consumer sleeps")
     if not changes and args.disk is None:
@@ -412,6 +536,8 @@ def site_label(kind, name, project):
 def site_add(args):
     title, zone = SITE_KINDS[args.kind]
     space = find(args.space)
+    if is_scratch(space):
+        raise SpaceError(f"{args.space} is a Scratch Space; it gets no {title}")
     port = space.get("config", {}).get("user.space.app-port")
     if not port:
         raise SpaceError(f"{args.space} has no app port; set one with space create --app-port")
@@ -453,6 +579,9 @@ def site_remove(args):
 
 
 def stop(args):
+    if is_scratch(find(args.name)):
+        delete(args)
+        return
     if os.path.exists(unit_path(args.name)):
         systemctl("stop", unit_name(args.name))
     if find(args.name)["status"] == "Running":
@@ -493,15 +622,18 @@ def parser():
 
     create_cmd = commands.add_parser("create", help="create a capped Virtual Space")
     create_cmd.add_argument("name")
-    create_cmd.add_argument("--cpu", type=int, default=1, help="CPU cores (default 1)")
-    create_cmd.add_argument("--memory", default="1GiB", help="RAM cap (default 1GiB)")
+    create_cmd.add_argument("--cpu", type=int, help="CPU cores (default 1, Scratch 2)")
+    create_cmd.add_argument("--memory", help="RAM cap (default 1GiB, Scratch 4GiB)")
     create_cmd.add_argument("--processes", type=int, default=1000, help="process cap (default 1000)")
-    create_cmd.add_argument("--disk", default="10GiB", help="disk quota (default 10GiB)")
+    create_cmd.add_argument("--disk", help="disk quota (default 10GiB, Scratch 20GiB)")
     create_cmd.add_argument("--image", default=DEFAULT_IMAGE, help=f"image (default {DEFAULT_IMAGE})")
     create_cmd.add_argument("--app-port", type=int, help="port the app listens on")
     create_cmd.add_argument("--service-port", type=int, help="make this a Shared Service Space that serves other spaces on this port")
     create_cmd.add_argument("--uses", action="append", default=[], metavar="SPACE", help="a Shared Service Space this space needs; repeat for more")
-    create_cmd.add_argument("--sleep", action=argparse.BooleanOptionalAction, default=True, help="Auto-Sleep (default on)")
+    create_cmd.add_argument("--sleep", action=argparse.BooleanOptionalAction, help="Auto-Sleep (default on)")
+    create_cmd.add_argument("--scratch", action="store_true", help="a throwaway Scratch Space, deleted when stopped or when its Lease runs out")
+    create_cmd.add_argument("--lease", help="Scratch Space: idle time before it is deleted, at most 24h (default 90m)")
+    create_cmd.add_argument("--note", help="Scratch Space: the thread it belongs to")
     add_sleep_options(create_cmd)
     create_cmd.set_defaults(func=create)
 
@@ -530,6 +662,20 @@ def parser():
             command.set_defaults(func=func, kind=kind)
 
     commands.add_parser("list", help="list Virtual Spaces").set_defaults(func=list_spaces)
+    exec_cmd = commands.add_parser("exec", help="run a command in a space; restarts a Scratch Space's Lease")
+    exec_cmd.add_argument("name")
+    exec_cmd.add_argument("command", nargs=argparse.REMAINDER)
+    exec_cmd.set_defaults(func=exec_in)
+    push_cmd = commands.add_parser("push", help="copy a file or folder into a space; restarts a Scratch Space's Lease")
+    push_cmd.add_argument("name")
+    push_cmd.add_argument("source")
+    push_cmd.add_argument("target")
+    push_cmd.set_defaults(func=push)
+    extend_cmd = commands.add_parser("extend", help="set a new Lease on a Scratch Space, counted from now")
+    extend_cmd.add_argument("name")
+    extend_cmd.add_argument("--lease", required=True, help="at most 24h")
+    extend_cmd.set_defaults(func=extend)
+    commands.add_parser("expire", help="delete Scratch Spaces whose Lease ran out (run by a timer)").set_defaults(func=expire)
     for name, func, text in (
         ("stop", stop, "stop a Virtual Space and keep its data"),
         ("start", start, "start a stopped Virtual Space"),

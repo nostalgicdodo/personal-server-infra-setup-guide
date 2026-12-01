@@ -72,6 +72,10 @@ ensure_control_access() {
   incus exec control -n -T -- systemctl daemon-reload
   incus exec control -n -T -- systemctl enable sablier
   incus exec control -n -T -- systemctl restart sablier
+  incus file push "$SPACE_EXPIRE_SERVICE" control/etc/systemd/system/space-expire.service
+  incus file push "$SPACE_EXPIRE_TIMER" control/etc/systemd/system/space-expire.timer
+  incus exec control -n -T -- systemctl daemon-reload
+  incus exec control -n -T -- systemctl enable --now space-expire.timer
 
   incus exec control -- mkdir -p /root/.config/incus/servercerts
   if ! incus exec control -- test -f /root/.config/incus/client.crt; then
