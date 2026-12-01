@@ -315,7 +315,7 @@ in
         client.succeed(f"{nap_curl} -u preview:zz https://{nap}/ | grep -q nap-page")
         try:
             host.wait_until_succeeds("incus list nap --project rooms -c s --format csv | grep -qx STOPPED", timeout=240)
-            host.wait_until_succeeds("incus exec control -n -T -- systemctl is-active room-nap.service | grep -qx inactive", timeout=60)
+            host.wait_until_succeeds('test "$(incus exec control -n -T -- systemctl is-active room-nap.service || true)" = inactive', timeout=60)
         except Exception:
             diagnose("nap")
             raise
@@ -344,7 +344,7 @@ in
         host.wait_until_succeeds("incus file pull edge/etc/caddy/Caddyfile - | grep -q blocking", timeout=60)
         host.wait_until_succeeds("incus exec edge -n -T -- systemctl is-active -q caddy", timeout=30)
         host.succeed("incus stop nap --project rooms")
-        host.wait_until_succeeds("incus exec control -n -T -- systemctl is-active room-nap.service | grep -qx inactive", timeout=60)
+        host.wait_until_succeeds('test "$(incus exec control -n -T -- systemctl is-active room-nap.service || true)" = inactive', timeout=60)
         held = client.succeed(f"curl -sk -m 150 --resolve {nap}:443:{host_ip} -u preview:zz https://{nap}/")
         assert "nap-page" in held, held
         assert nap_status() == "RUNNING", nap_status()
