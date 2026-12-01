@@ -142,17 +142,45 @@ def sleep_settings(args):
     return config
 
 
-def install_unit(name):
+def uses(config):
+    return [shared for shared in config.get("user.space.uses", "").split(",") if shared]
+
+
+def unit_text(space):
+    name, config = space["name"], space.get("config", {})
+    shared = "user.space.service-port" in config
+    sleeps = config.get("user.space.sleep") == "on"
+    needs = " ".join(unit_name(other) for other in uses(config))
+    if not (shared or sleeps or needs):
+        return None
+    text = f"[Unit]\nDescription=Virtual Space {name}\n"
+    if needs:
+        text += f"Requires={needs}\n"
+    if shared:
+        text += "StopWhenUnneeded=yes\n"
+    text += (
+        "\n[Service]\nType=notify\nNotifyAccess=main\nTimeoutStartSec=infinity\nTimeoutStopSec=3min\n"
+        f"ExecStart=/usr/local/bin/space unit-run {name}\nExecStopPost=-/usr/local/bin/space unit-stop {name}\n"
+    )
+    if sleeps:
+        text += "\n[X-Sablier]\nEnable=true\n"
+    return text
+
+
+def sync_unit(name):
+    space = find(name)
+    text = unit_text(space)
+    if text is None:
+        remove_unit(name)
+        return
     with open(unit_path(name), "w") as unit:
-        unit.write(
-            f"[Unit]\nDescription=Auto-Sleep for Virtual Space {name}\n\n"
-            "[Service]\nType=notify\nNotifyAccess=main\nTimeoutStartSec=infinity\nTimeoutStopSec=3min\n"
-            f"ExecStart=/usr/local/bin/space unit-run {name}\nExecStopPost=-/usr/local/bin/space unit-stop {name}\n\n"
-            "[X-Sablier]\nEnable=true\n"
-        )
-    os.makedirs(os.path.dirname(anchor_path(name)), exist_ok=True)
-    with open(anchor_path(name), "w") as anchor:
-        anchor.write(f"[Unit]\nAfter={unit_name(name)}\n")
+        unit.write(text)
+    if space["config"].get("user.space.sleep") == "on":
+        os.makedirs(os.path.dirname(anchor_path(name)), exist_ok=True)
+        with open(anchor_path(name), "w") as anchor:
+            anchor.write(f"[Unit]\nAfter={unit_name(name)}\n")
+    elif os.path.exists(anchor_path(name)):
+        os.remove(anchor_path(name))
     systemctl("daemon-reload")
 
 
@@ -207,6 +235,12 @@ def create(args):
     if not NAME_PATTERN.match(args.name):
         raise SpaceError("names use lowercase letters, digits and hyphens, start with a letter and are at most 63 characters")
     sleep = sleep_settings(args)
+    if args.service_port:
+        sleep["user.space.sleep"] = "with-consumers"
+    spaces = {space["name"]: space for space in all_spaces()}
+    for shared in args.uses:
+        if "user.space.service-port" not in spaces.get(shared, {}).get("config", {}):
+            raise SpaceError(f"{shared} is not a Shared Service Space; create it with --service-port")
     policy = ask_backup_policy(args.name)
     config = {
         "limits.cpu": str(args.cpu),
@@ -218,6 +252,10 @@ def create(args):
     }
     if args.app_port:
         config["user.space.app-port"] = str(args.app_port)
+    if args.service_port:
+        config["user.space.service-port"] = str(args.service_port)
+    if args.uses:
+        config["user.space.uses"] = ",".join(dict.fromkeys(args.uses))
     flags = [item for key, value in config.items() for item in ("-c", f"{key}={value}")]
     ip = free_address()
     incus("launch", args.image, args.name, *flags, "-d", f"root,size={args.disk}",
@@ -225,9 +263,11 @@ def create(args):
     pin_address(args.name, ip)
     incus("file", "push", OWNER_KEYS, f"{args.name}/root/.ssh/authorized_keys", "--create-dirs", "--mode", "0600")
     incus("exec", args.name, "--", "ssh-keygen", "-A")
-    if args.sleep:
-        install_unit(args.name)
+    sync_unit(args.name)
+    if sleep.get("user.space.sleep") == "on":
         wake(args.name, sleep.get("user.space.sleep-after", "41m"))
+    elif args.uses:
+        systemctl("start", "--no-block", unit_name(args.name))
     print(f"Created {args.name}")
 
 
@@ -237,6 +277,12 @@ def app_ready(space):
     ip = address(space)
     if ip == "-":
         return False
+    service = config.get("user.space.service-port")
+    if service:
+        try:
+            socket.create_connection((ip, int(service)), timeout=3).close()
+        except OSError:
+            return False
     if not port:
         return True
     path = config.get("user.space.health-path", "/")
@@ -262,6 +308,8 @@ def notify(message):
 
 def unit_run(args):
     space = find(args.name)
+    for shared in uses(space.get("config", {})):
+        systemctl("start", unit_name(shared))
     if space["status"] != "Running":
         incus("start", args.name)
     while not app_ready(find(args.name)):
@@ -275,7 +323,7 @@ def unit_run(args):
 
 def unit_stop(args):
     space = find(args.name)
-    if space.get("config", {}).get("user.space.sleep") == "on" and space["status"] == "Running":
+    if space.get("config", {}).get("user.space.sleep") in ("on", "with-consumers") and space["status"] == "Running":
         incus("stop", args.name)
 
 
@@ -330,6 +378,8 @@ def set_caps(args):
         if value is not None
     }
     changes.update(sleep_settings(args))
+    if "user.space.service-port" in space.get("config", {}) and args.sleep is not None:
+        raise SpaceError(f"{args.name} is a Shared Service Space; it sleeps when its last consumer sleeps")
     if not changes and args.disk is None:
         raise SpaceError("nothing to change")
     snapshot_before_change(space, "set")
@@ -337,11 +387,9 @@ def set_caps(args):
         incus("config", "set", args.name, *(f"{key}={value}" for key, value in changes.items()))
     if args.disk is not None:
         incus("config", "device", "set", args.name, "root", f"size={args.disk}")
-    if args.sleep is False:
-        remove_unit(args.name)
-    elif args.sleep:
-        install_unit(args.name)
-        if space["status"] == "Running":
+    if args.sleep is not None:
+        sync_unit(args.name)
+        if args.sleep and space["status"] == "Running":
             wake(args.name, changes.get("user.space.sleep-after", space["config"].get("user.space.sleep-after", "41m")))
     print(f"Updated {args.name}")
 
@@ -416,6 +464,8 @@ def start(args):
     config = find(args.name).get("config", {})
     if config.get("user.space.sleep") == "on" and os.path.exists(unit_path(args.name)):
         wake(args.name, config.get("user.space.sleep-after", "41m"))
+    elif uses(config) and os.path.exists(unit_path(args.name)):
+        systemctl("start", "--no-block", unit_name(args.name))
     else:
         incus("start", args.name)
     print(f"Started {args.name}")
@@ -423,6 +473,9 @@ def start(args):
 
 def delete(args):
     find(args.name)
+    consumers = [space["name"] for space in all_spaces() if args.name in uses(space.get("config", {}))]
+    if consumers:
+        raise SpaceError(f"{args.name} is used by {', '.join(consumers)}; delete those first")
     remove_unit(args.name)
     incus("delete", "--force", args.name)
     print(f"Deleted {args.name}")
@@ -446,6 +499,8 @@ def parser():
     create_cmd.add_argument("--disk", default="10GiB", help="disk quota (default 10GiB)")
     create_cmd.add_argument("--image", default=DEFAULT_IMAGE, help=f"image (default {DEFAULT_IMAGE})")
     create_cmd.add_argument("--app-port", type=int, help="port the app listens on")
+    create_cmd.add_argument("--service-port", type=int, help="make this a Shared Service Space that serves other spaces on this port")
+    create_cmd.add_argument("--uses", action="append", default=[], metavar="SPACE", help="a Shared Service Space this space needs; repeat for more")
     create_cmd.add_argument("--sleep", action=argparse.BooleanOptionalAction, default=True, help="Auto-Sleep (default on)")
     add_sleep_options(create_cmd)
     create_cmd.set_defaults(func=create)

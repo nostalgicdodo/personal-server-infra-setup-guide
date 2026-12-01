@@ -33,8 +33,14 @@ targets=$(jq -c --arg domain "$DOMAIN" '[.[]
   | select(.ip != null and (.ip | test("^([0-9]{1,3}\\.){3}[0-9]{1,3}$")) and (.port | test("^[0-9]{1,5}$")) and (.port | tonumber) >= 1 and (.port | tonumber) <= 65535
       and (.sites | length) > 0)]' <<<"$spaces")
 
-rules=$(jq -c --arg host "$HOST_ADDRESS" --arg edge "$EDGE_ADDRESS" --arg control "$CONTROL_ADDRESS" --arg sablier "$SABLIER_PORT" '{
-  description: "Virtual Spaces accept only the Host, the Control Space, web traffic to the Edge Space, and the Edge Space on the Sablier port and on app ports with a Preview or Staging Site",
+links=$(jq -c '[.[] | {name, ip: (.expanded_devices.eth0["ipv4.address"] // ""), uses: (.config["user.space.uses"] // "" | split(",")), port: (.config["user.space.service-port"] // "")}] as $all
+  | [$all[] as $consumer | $consumer.uses[] as $use | $all[] | select(.name == $use and .port != "")
+      | {source: $consumer.ip, destination: .ip, port}]
+  | map(select((.source | test("^([0-9]{1,3}\\.){3}[0-9]{1,3}$")) and (.destination | test("^([0-9]{1,3}\\.){3}[0-9]{1,3}$"))
+      and (.port | test("^[0-9]{1,5}$")) and (.port | tonumber) >= 1 and (.port | tonumber) <= 65535))' <<<"$spaces")
+
+rules=$(jq -c --argjson links "$links" --arg host "$HOST_ADDRESS" --arg edge "$EDGE_ADDRESS" --arg control "$CONTROL_ADDRESS" --arg sablier "$SABLIER_PORT" '{
+  description: "Virtual Spaces accept only the Host, the Control Space, web traffic to the Edge Space, and the Edge Space on the Sablier port and on app ports with a Preview or Staging Site, and consumers on the port of each Shared Service Space they use",
   config: {},
   egress: [],
   ingress: ([
@@ -43,7 +49,8 @@ rules=$(jq -c --arg host "$HOST_ADDRESS" --arg edge "$EDGE_ADDRESS" --arg contro
       {action: "allow", destination: $edge, protocol: "tcp", destination_port: "80,443", state: "enabled"},
       {action: "allow", source: $edge, destination: $control, protocol: "tcp", destination_port: $sablier, state: "enabled"}
     ]
-    + ([.[] | {action: "allow", source: $edge, destination: .ip, protocol: "tcp", destination_port: .port, state: "enabled"}] | unique))
+    + ([.[] | {action: "allow", source: $edge, destination: .ip, protocol: "tcp", destination_port: .port, state: "enabled"}] | unique)
+    + ([$links[] | {action: "allow", source, destination, protocol: "tcp", destination_port: .port, state: "enabled"}] | unique))
 }' <<<"$targets")
 
 normalize='{description, config: (.config // {}), egress: [(.egress // [])[] | with_entries(select(.value != ""))], ingress: [(.ingress // [])[] | with_entries(select(.value != ""))]}'

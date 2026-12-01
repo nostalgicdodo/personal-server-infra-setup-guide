@@ -391,6 +391,72 @@ in
         host.fail("incus exec control -n -T -- test -e /etc/systemd/system/sablier.service.d/space-nap.service.conf")
         assert unit_state("nap") == "inactive", unit_state("nap")
 
+    def ip_of(name):
+        return space_config(name)["expanded_devices"]["eth0"]["ipv4.address"]
+
+    def status_of(name):
+        return host.succeed(f"incus list {name} --project spaces -c s --format csv").strip()
+
+    def reach(name, ip, port):
+        return host.execute(f"timeout -s KILL 30 incus exec {name} --project spaces -n -T -- timeout 5 bash -c '</dev/tcp/{ip}/{port}'")[0] == 0
+
+    def entered(name, prop):
+        return int(host.succeed(f"incus exec control -n -T -- systemctl show -P {prop} space-{name}.service").strip() or 0)
+
+    with subtest("a Shared Service Space is reachable only by its consumers on its port, wakes first and sleeps last"):
+        host.succeed("printf 'none\\n' | incus exec control -- space create db --memory 512MiB --disk 2GiB --service-port 5000")
+        host.wait_until_succeeds("timeout -s KILL 20 incus exec db --project spaces -n -T -- true", timeout=180)
+        in_space(
+            "db",
+            "printf \"[Service]\\nExecStartPre=/bin/sleep 15\\nExecStart=python3 -m http.server 5000\\n"
+            "[Install]\\nWantedBy=multi-user.target\\n\" > /etc/systemd/system/db.service"
+            " && printf \"[Service]\\nExecStart=python3 -m http.server 6000\\n"
+            "[Install]\\nWantedBy=multi-user.target\\n\" > /etc/systemd/system/other.service"
+            " && systemctl daemon-reload && systemctl enable --no-block --now db other",
+        )
+        host.fail("printf 'none\\n' | incus exec control -- space create c0 --uses web2")
+        db_ip = ip_of("db")
+        for name in ("c1", "c2"):
+            host.succeed(f"printf 'none\\n' | incus exec control -- space create {name} --memory 512MiB --disk 2GiB --uses db")
+        try:
+            for name in ("c1", "c2"):
+                host.wait_until_succeeds(f"incus query /1.0/network-acls/space-isolation | grep -qF '\"{ip_of(name)}\"'", timeout=60)
+                host.wait_until_succeeds(f"timeout -s KILL 40 incus exec {name} --project spaces -n -T -- timeout 5 bash -c '</dev/tcp/{db_ip}/5000'", timeout=180)
+                assert not reach(name, db_ip, 6000), name
+                assert not reach(name, db_ip, 22), name
+            assert not reach("web2", db_ip, 5000)
+            assert unit_state("db") == "active", unit_state("db")
+            host.fail("incus exec control -n -T -- space delete db")
+
+            space("stop c1")
+            time.sleep(5)
+            assert status_of("db") == "RUNNING" and unit_state("db") == "active", (status_of("db"), unit_state("db"))
+            space("stop c2")
+            host.wait_until_succeeds("incus list db --project spaces -c s --format csv | grep -qx STOPPED", timeout=180)
+            assert unit_state("db") == "inactive", unit_state("db")
+
+            space("start c1")
+            host.wait_until_succeeds('test "$(incus exec control -n -T -- systemctl is-active space-c1.service || true)" = active', timeout=180)
+            assert status_of("db") == "RUNNING", status_of("db")
+            db_ready = entered("db", "ActiveEnterTimestampMonotonic")
+            c1_started = entered("c1", "ActiveEnterTimestampMonotonic")
+            assert 0 < db_ready <= c1_started, (db_ready, c1_started)
+            assert reach("c1", db_ip, 5000)
+        except Exception:
+            diagnose("db")
+            diagnose("c1")
+            raise
+
+    with subtest("deleting a consumer removes its network rule and lets its Shared Service Space sleep"):
+        c2_ip = ip_of("c2")
+        space("delete c2")
+        host.wait_until_succeeds(f"! incus query /1.0/network-acls/space-isolation | grep -qF '\"{c2_ip}\"'", timeout=60)
+        c1_ip = ip_of("c1")
+        space("delete c1")
+        host.wait_until_succeeds(f"! incus query /1.0/network-acls/space-isolation | grep -qF '\"{c1_ip}\"'", timeout=60)
+        host.wait_until_succeeds("incus list db --project spaces -c s --format csv | grep -qx STOPPED", timeout=180)
+        space("delete db")
+
     with subtest("Control Space cannot change the Host, the Control Space or the Personal Space"):
         host.fail("incus exec control -n -T -- incus config set core.https_address :9999")
         host.fail("incus exec control -n -T -- incus launch ubuntu/26.04 priv -c security.privileged=true")
