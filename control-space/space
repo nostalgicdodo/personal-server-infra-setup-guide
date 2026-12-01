@@ -155,7 +155,7 @@ def unit_text(space):
         return None
     text = f"[Unit]\nDescription=Virtual Space {name}\n"
     if needs:
-        text += f"Requires={needs}\nAfter={needs}\n"
+        text += f"Requires={needs}\n"
     if shared:
         text += "StopWhenUnneeded=yes\n"
     text += (
@@ -308,6 +308,8 @@ def notify(message):
 
 def unit_run(args):
     space = find(args.name)
+    for shared in uses(space.get("config", {})):
+        systemctl("start", unit_name(shared))
     if space["status"] != "Running":
         incus("start", args.name)
     while not app_ready(find(args.name)):

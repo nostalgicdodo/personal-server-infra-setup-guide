@@ -439,7 +439,7 @@ in
             host.wait_until_succeeds('test "$(incus exec control -n -T -- systemctl is-active space-c1.service || true)" = active', timeout=180)
             assert status_of("db") == "RUNNING", status_of("db")
             db_ready = entered("db", "ActiveEnterTimestampMonotonic")
-            c1_started = entered("c1", "InactiveExitTimestampMonotonic")
+            c1_started = entered("c1", "ActiveEnterTimestampMonotonic")
             assert 0 < db_ready <= c1_started, (db_ready, c1_started)
             assert reach("c1", db_ip, 5000)
         except Exception:

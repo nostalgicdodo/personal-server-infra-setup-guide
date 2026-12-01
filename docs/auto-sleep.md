@@ -32,4 +32,4 @@ space create shop --app-port 8080 --uses db
 - `space stop` on a Shared Service Space also stops its consumers that are awake.
 - `space delete` refuses to delete a Shared Service Space while a consumer still uses it. Deleting a consumer removes its network rule.
 
-The consumer's unit declares `Requires=` and `After=` on the shared unit, and the shared unit has `StopWhenUnneeded=yes`, so systemd does the ordering and the stopping.
+The consumer's unit declares `Requires=` on the shared unit and starts it before it starts its own space. The shared unit has `StopWhenUnneeded=yes`, so systemd stops it after the last consumer unit stops. The consumer unit has no `After=` on the shared unit: while it waited it would show as inactive, and Sablier would take that for a stop by hand and stop the consumer again.
