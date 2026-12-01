@@ -1,5 +1,5 @@
 # Takes a Host with the Host Baseline applied to the state "Incus initialised,
-# Control, Scratchpad and Edge Rooms running". Safe to run again at any point.
+# Control, Personal and Edge Spaces running". Safe to run again at any point.
 
 say() { printf '==> %s\n' "$*"; }
 
@@ -11,11 +11,11 @@ push_text() {
   rm -f "$file"
 }
 
-room_exists() {
+space_exists() {
   incus info "$1" >/dev/null 2>&1
 }
 
-wait_for_room() {
+wait_for_space() {
   local name=$1
   local state
   for _ in $(seq 1 120); do
@@ -25,47 +25,47 @@ wait_for_room() {
     esac
     sleep 2
   done
-  echo "Server Room $name did not finish booting" >&2
+  echo "Virtual Space $name did not finish booting" >&2
   return 1
 }
 
 ensure_api_listener() {
   if [ "$(incus config get core.https_address)" != "$INCUS_LISTEN" ]; then
-    say "Serving the Incus API on the Server Room bridge only"
+    say "Serving the Incus API on the Virtual Space bridge only"
     incus config set core.https_address "$INCUS_LISTEN"
   fi
 }
 
 ensure_image() {
-  if ! incus image info "$ROOM_IMAGE_ALIAS" >/dev/null 2>&1; then
-    say "Importing the Server Room image $ROOM_IMAGE_ALIAS"
-    incus image import "$ROOM_IMAGE_METADATA" "$ROOM_IMAGE_ROOTFS" --alias "$ROOM_IMAGE_ALIAS"
+  if ! incus image info "$SPACE_IMAGE_ALIAS" >/dev/null 2>&1; then
+    say "Importing the Virtual Space image $SPACE_IMAGE_ALIAS"
+    incus image import "$SPACE_IMAGE_METADATA" "$SPACE_IMAGE_ROOTFS" --alias "$SPACE_IMAGE_ALIAS"
   fi
 }
 
-ensure_service_room() {
+ensure_service_space() {
   local name=$1 cpu=$2 memory=$3
   shift 3
-  if ! room_exists "$name"; then
-    say "Creating the $name room"
-    incus init "$ROOM_IMAGE_ALIAS" "$name" \
+  if ! space_exists "$name"; then
+    say "Creating the $name space"
+    incus init "$SPACE_IMAGE_ALIAS" "$name" \
       -c boot.autostart=true \
       -c limits.cpu="$cpu" \
       -c limits.memory="$memory" \
-      -c user.room.sleep=off "$@"
+      -c user.space.sleep=off "$@"
   fi
   if [ "$(incus list "$name" --format json | jq -r '.[0].status')" != "Running" ]; then
     incus start "$name"
   fi
-  wait_for_room "$name"
+  wait_for_space "$name"
 }
 
 ensure_control_access() {
   incus file push "$INCUS_CLIENT" control/usr/local/bin/incus --mode 0755
-  incus file push "$ROOM_COMMAND" control/usr/local/bin/room --mode 0755
-  incus file push "$OWNER_KEYS" control/etc/room/owner-keys --create-dirs --mode 0644
+  incus file push "$SPACE_COMMAND" control/usr/local/bin/space --mode 0755
+  incus file push "$OWNER_KEYS" control/etc/space/owner-keys --create-dirs --mode 0644
   incus file push "$CADDY" control/usr/local/bin/caddy --mode 0755
-  push_text "$DOMAIN" control/etc/room/domain
+  push_text "$DOMAIN" control/etc/space/domain
   incus file push "$SABLIER" control/usr/local/bin/sablier.new --mode 0755
   incus exec control -n -T -- mv -f /usr/local/bin/sablier.new /usr/local/bin/sablier
   incus file push "$SABLIER_UNIT" control/etc/systemd/system/sablier.service
@@ -88,8 +88,8 @@ ensure_control_access() {
   fingerprint=$(openssl x509 -in "$cert" -noout -fingerprint -sha256 | cut -d= -f2 | tr -d : | tr '[:upper:]' '[:lower:]')
 
   if ! incus config trust list --format json | jq -e --arg f "$fingerprint" '.[] | select(.fingerprint == $f)' >/dev/null; then
-    say "Trusting the Control Room for the rooms project only"
-    incus config trust add-certificate "$cert" --name control --restricted --projects rooms
+    say "Trusting the Control Space for the spaces project only"
+    incus config trust add-certificate "$cert" --name control --restricted --projects spaces
   fi
 
   incus file push /var/lib/incus/server.crt control/root/.config/incus/servercerts/host.crt
@@ -100,7 +100,7 @@ ensure_control_access() {
     "    addr: https://$INCUS_LISTEN" \
     "    protocol: incus" \
     "    auth_type: tls" \
-    "    project: rooms" \
+    "    project: spaces" \
     "    public: false" >"$remotes"
   incus file push "$remotes" control/root/.config/incus/config.yml
 }
@@ -118,7 +118,7 @@ ensure_edge() {
   local port
   for port in 80 443; do
     if ! incus config device get edge "web-$port" listen >/dev/null 2>&1; then
-      say "Forwarding Host port $port into the Edge Room"
+      say "Forwarding Host port $port into the Edge Space"
       incus config device add edge "web-$port" proxy \
         listen="tcp:0.0.0.0:$port" connect="tcp:$EDGE_ADDRESS:$port" nat=true
     fi
@@ -131,7 +131,7 @@ ensure_agents() {
     if [ "$(incus exec control -n -T -- sha256sum "/usr/local/bin/${tool%%:*}" 2>/dev/null | cut -d' ' -f1)" = "$(sha256sum "${tool#*:}" | cut -d' ' -f1)" ]; then
       continue
     fi
-    say "Installing ${tool%%:*} in the Control Room"
+    say "Installing ${tool%%:*} in the Control Space"
     incus file push "${tool#*:}" "control/usr/local/bin/${tool%%:*}.new" --mode 0755
     incus exec control -n -T -- mv -f "/usr/local/bin/${tool%%:*}.new" "/usr/local/bin/${tool%%:*}"
   done
@@ -152,7 +152,7 @@ ensure_agents() {
   incus exec control -n -T -- ssh-keygen -A
   if ! incus exec control -n -T -- test -f /root/.ssh/deploy_key; then
     say "Creating the deploy key for this repo"
-    incus exec control -n -T -- sh -c 'umask 077 && mkdir -p /root/.ssh && ssh-keygen -q -t ed25519 -N "" -C "control-room deploy key" -f /root/.ssh/deploy_key'
+    incus exec control -n -T -- sh -c 'umask 077 && mkdir -p /root/.ssh && ssh-keygen -q -t ed25519 -N "" -C "control-space deploy key" -f /root/.ssh/deploy_key'
   fi
   if ! incus exec control -n -T -- grep -qs deploy_key /root/.ssh/config; then
     incus exec control -n -T -- sh -c 'umask 077 && printf "Host github.com\n  IdentityFile ~/.ssh/deploy_key\n  IdentitiesOnly yes\n" >>/root/.ssh/config'
@@ -163,15 +163,15 @@ print_deploy_key() {
   say "Deploy key for this repo (public half, safe to share):"
   incus exec control -n -T -- cat /root/.ssh/deploy_key.pub
   say "Add it on GitHub: your copy of this repo > Settings > Deploy keys > Add deploy key."
-  say "Paste the line above, tick \"Allow write access\" and save. The private half stays in the Control Room."
+  say "Paste the line above, tick \"Allow write access\" and save. The private half stays in the Control Space."
   say "Then sign Claude Code and OpenCode in yourself: see docs/agents.md."
 }
 
 ensure_api_listener
 ensure_image
-ensure_service_room control 2 4GiB -d "eth0,ipv4.address=$CONTROL_ADDRESS"
-ensure_service_room scratchpad 2 4GiB
-ensure_service_room edge 1 1GiB -d "eth0,ipv4.address=$EDGE_ADDRESS"
+ensure_service_space control 2 4GiB -d "eth0,ipv4.address=$CONTROL_ADDRESS"
+ensure_service_space personal 2 4GiB
+ensure_service_space edge 1 1GiB -d "eth0,ipv4.address=$EDGE_ADDRESS"
 ensure_edge
 ensure_control_access
 ensure_agents

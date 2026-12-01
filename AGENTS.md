@@ -22,13 +22,13 @@ Single-context: `GLOSSARY.md` at the root, decision records in `__this-project/d
 
 ## Server work
 
-You may be running in the Control Room on the server itself. Before you change anything, read:
+You may be running in the Control Space on the server itself. Before you change anything, read:
 
-- `GLOSSARY.md` for the terms (Host, Server Room, Control Room, Owner and so on).
+- `GLOSSARY.md` for the terms (Host, Virtual Space, Control Space, Owner and so on).
 - `docs/design.md`, the design log: what was decided and why.
 - `__this-project/decisions/` for the decision records.
 - `adapters/` for what this server's hosting plan gives and takes away.
 
-The Control Room can manage Server Rooms with the `room` command, but it can't change the Host. Host changes go through this repo, and the Owner applies them with `nixos-rebuild`.
+The Control Space can manage Virtual Spaces with the `space` command, but it can't change the Host. Host changes go through this repo, and the Owner applies them with `nixos-rebuild`.
 
 Per-server values (domain, Owner user, public keys, disk and RAM sizes) live in the Owner's untracked `server.nix`, not in this repo. If you need one you don't have, ask the Owner. Don't guess it and don't commit it.

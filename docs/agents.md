@@ -1,15 +1,15 @@
-# Run agents in the Control Room
+# Run agents in the Control Space
 
-The bootstrap installs two agents in the Control Room:
+The bootstrap installs two agents in the Control Space:
 
-- **OpenCode**, running as a password-protected server (`opencode serve`) that listens only on the Control Room's own localhost, port 4096.
+- **OpenCode**, running as a password-protected server (`opencode serve`) that listens only on the Control Space's own localhost, port 4096.
 - **Claude Code** (the `claude` command).
 
 The bootstrap stores no Claude or OpenCode sign-in. You sign in yourself, once.
 
-## 1. Give the Control Room write access to this repo
+## 1. Give the Control Space write access to this repo
 
-The bootstrap creates a deploy key inside the Control Room and prints its public half at the end of its run. The private half never leaves the Control Room. To see the public half again, run on the Host:
+The bootstrap creates a deploy key inside the Control Space and prints its public half at the end of its run. The private half never leaves the Control Space. To see the public half again, run on the Host:
 
 ```sh
 incus exec control -- cat /root/.ssh/deploy_key.pub
@@ -17,9 +17,9 @@ incus exec control -- cat /root/.ssh/deploy_key.pub
 
 On GitHub, open your copy of this repo, then **Settings > Deploy keys > Add deploy key**. Paste the line, tick **Allow write access**, and save. The key works only for this one repo.
 
-## 2. Open a shell in the Control Room
+## 2. Open a shell in the Control Space
 
-On the Host, find the Control Room's address:
+On the Host, find the Control Space's address:
 
 ```sh
 incus list control -c 4 --format csv
@@ -39,13 +39,14 @@ git clone git@github.com:<you>/<this-repo>.git
 
 ## 3. Sign in to Claude Code
 
-In the Control Room shell, run `claude` and follow its sign-in steps (it shows a link to open on your computer). This uses your Claude subscription.
+In the Control Space shell, run `claude` and follow its sign-in steps (it shows a link to open on your computer). This uses your Claude subscription.
 
 ## 4. Sign in to OpenCode
 
-In the Control Room shell, run `opencode auth login` and pick a provider.
+OpenCode 2.2.3 uses your Claude subscription through its Claude Agent provider, which drives the signed-in Claude Code from step 3.
 
-OpenCode 1.19.6, the newest release as of November 2026, has no provider that uses a Claude subscription. Pick a provider with an API key, or use Claude Code for subscription work.
+1. In the Control Space shell, run `claude auth login` if you skipped step 3.
+2. Run `opencode`, type `/connect` and pick **Claude Agent**.
 
 ## 5. Open the OpenCode web UI on your computer
 

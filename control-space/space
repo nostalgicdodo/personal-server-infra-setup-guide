@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Server Room lifecycle command. Runs in the Control Room; Incus is the source of truth."""
+"""Virtual Space lifecycle command. Runs in the Control Space; Incus is the source of truth."""
 
 import argparse
 import json
@@ -15,11 +15,11 @@ import urllib.parse
 import urllib.request
 
 DEFAULT_IMAGE = "ubuntu/26.04"
-OWNER_KEYS = "/etc/room/owner-keys"
-ROOM_NETWORK = "10.150.0."
-ROOM_HOSTS = range(100, 255)
-LAST_ADDRESS = "/var/lib/room/last-address"
-DOMAIN_FILE = "/etc/room/domain"
+OWNER_KEYS = "/etc/space/owner-keys"
+SPACE_NETWORK = "10.150.0."
+SPACE_HOSTS = range(100, 255)
+LAST_ADDRESS = "/var/lib/space/last-address"
+DOMAIN_FILE = "/etc/space/domain"
 SITE_NAME = re.compile(r"^(?!.*--)[a-z0-9][a-z0-9-]+[a-z0-9]$")
 SITE_PROJECT = re.compile(r"^[a-z0-9]+$")
 CLIENT_DOMAIN = re.compile(r"^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
@@ -39,26 +39,26 @@ BACKUP_PROMPT = (
 )
 
 
-class RoomError(Exception):
+class SpaceError(Exception):
     pass
 
 
 def incus(*args, capture=True):
     result = subprocess.run(["incus", *args], stdin=subprocess.DEVNULL, capture_output=capture, text=True)
     if result.returncode != 0:
-        raise RoomError((result.stderr or "").strip() or f"incus {' '.join(args)} failed")
+        raise SpaceError((result.stderr or "").strip() or f"incus {' '.join(args)} failed")
     return result.stdout
 
 
-def all_rooms():
+def all_spaces():
     return json.loads(incus("list", "--format", "json"))
 
 
 def find(name):
-    for room in all_rooms():
-        if room["name"] == name:
-            return room
-    raise RoomError(f"no Server Room named {name}")
+    for space in all_spaces():
+        if space["name"] == name:
+            return space
+    raise SpaceError(f"no Virtual Space named {name}")
 
 
 def parse_backup_answer(answer):
@@ -71,11 +71,11 @@ def parse_backup_answer(answer):
     for pair in answer.split():
         key, sep, value = pair.partition("=")
         if not sep or key not in policy:
-            raise RoomError(f"unknown backup setting: {pair}")
+            raise SpaceError(f"unknown backup setting: {pair}")
         if key == "nightly-keep-days" and not value.isdigit():
-            raise RoomError("nightly-keep-days must be a whole number")
+            raise SpaceError("nightly-keep-days must be a whole number")
         if key != "nightly-keep-days" and value not in ("yes", "no"):
-            raise RoomError(f"{key} must be yes or no")
+            raise SpaceError(f"{key} must be yes or no")
         policy[key] = value
     return policy
 
@@ -85,7 +85,7 @@ def ask_backup_policy(name):
     sys.stderr.flush()
     answer = sys.stdin.readline()
     if not answer:
-        raise RoomError("a backup policy answer is required; press Enter for the default")
+        raise SpaceError("a backup policy answer is required; press Enter for the default")
     return parse_backup_answer(answer)
 
 
@@ -96,18 +96,18 @@ def snapshot_settings(policy):
     return {"snapshots.schedule": "@daily", "snapshots.expiry": f"{days}d", "snapshots.pattern": "nightly-%d"}
 
 
-def snapshot_before_change(room, action):
-    config = room.get("config", {})
-    if config.get("user.room.backup.before-change") != "yes":
+def snapshot_before_change(space, action):
+    config = space.get("config", {})
+    if config.get("user.space.backup.before-change") != "yes":
         return
-    days = config.get("user.room.backup.nightly-keep-days", "0")
+    days = config.get("user.space.backup.nightly-keep-days", "0")
     name = f"before-{action}-{time.strftime('%Y%m%d%H%M%S')}"
-    incus("snapshot", "create", room["name"], name, "--expiry", f"{days if days != '0' else '7'}d")
+    incus("snapshot", "create", space["name"], name, "--expiry", f"{days if days != '0' else '7'}d")
     print(f"Snapshot {name} taken before {action}")
 
 
 def unit_name(name):
-    return f"room-{name}.service"
+    return f"space-{name}.service"
 
 
 def unit_path(name):
@@ -121,33 +121,33 @@ def anchor_path(name):
 def systemctl(*args, check=True):
     result = subprocess.run(["systemctl", *args], stdin=subprocess.DEVNULL, capture_output=True, text=True)
     if check and result.returncode != 0:
-        raise RoomError(result.stderr.strip() or f"systemctl {' '.join(args)} failed")
+        raise SpaceError(result.stderr.strip() or f"systemctl {' '.join(args)} failed")
     return result
 
 
 def sleep_settings(args):
     config = {}
     if getattr(args, "sleep", None) is not None:
-        config["user.room.sleep"] = "on" if args.sleep else "off"
+        config["user.space.sleep"] = "on" if args.sleep else "off"
     if args.sleep_after is not None:
         if not SLEEP_AFTER.match(args.sleep_after):
-            raise RoomError("--sleep-after takes a number and s, m or h, such as 41m")
-        config["user.room.sleep-after"] = args.sleep_after
+            raise SpaceError("--sleep-after takes a number and s, m or h, such as 41m")
+        config["user.space.sleep-after"] = args.sleep_after
     if args.sleep_wait is not None:
-        config["user.room.sleep-wait"] = args.sleep_wait
+        config["user.space.sleep-wait"] = args.sleep_wait
     if args.health_path is not None:
         if not HEALTH_PATH.match(args.health_path):
-            raise RoomError("--health-path is a URL path starting with /")
-        config["user.room.health-path"] = args.health_path
+            raise SpaceError("--health-path is a URL path starting with /")
+        config["user.space.health-path"] = args.health_path
     return config
 
 
 def install_unit(name):
     with open(unit_path(name), "w") as unit:
         unit.write(
-            f"[Unit]\nDescription=Auto-Sleep for Server Room {name}\n\n"
+            f"[Unit]\nDescription=Auto-Sleep for Virtual Space {name}\n\n"
             "[Service]\nType=notify\nNotifyAccess=main\nTimeoutStartSec=infinity\nTimeoutStopSec=3min\n"
-            f"ExecStart=/usr/local/bin/room unit-run {name}\nExecStopPost=-/usr/local/bin/room unit-stop {name}\n\n"
+            f"ExecStart=/usr/local/bin/space unit-run {name}\nExecStopPost=-/usr/local/bin/space unit-stop {name}\n\n"
             "[X-Sablier]\nEnable=true\n"
         )
     os.makedirs(os.path.dirname(anchor_path(name)), exist_ok=True)
@@ -171,28 +171,28 @@ def wake(name, after):
     try:
         urllib.request.urlopen(f"{SABLIER}/api/strategies/poke?{query}", timeout=30).read()
     except (urllib.error.URLError, OSError) as error:
-        raise RoomError(f"Sablier did not wake {name}: {error}")
+        raise SpaceError(f"Sablier did not wake {name}: {error}")
 
 
 def free_address():
-    taken = {room.get("expanded_devices", {}).get("eth0", {}).get("ipv4.address") for room in all_rooms()}
+    taken = {space.get("expanded_devices", {}).get("eth0", {}).get("ipv4.address") for space in all_spaces()}
     try:
         with open(LAST_ADDRESS) as last:
-            start = ROOM_HOSTS.index(int(last.read().strip())) + 1
+            start = SPACE_HOSTS.index(int(last.read().strip())) + 1
     except (OSError, ValueError):
         start = 0
-    for step in range(len(ROOM_HOSTS)):
-        host = ROOM_HOSTS[(start + step) % len(ROOM_HOSTS)]
-        if f"{ROOM_NETWORK}{host}" not in taken:
+    for step in range(len(SPACE_HOSTS)):
+        host = SPACE_HOSTS[(start + step) % len(SPACE_HOSTS)]
+        if f"{SPACE_NETWORK}{host}" not in taken:
             os.makedirs(os.path.dirname(LAST_ADDRESS), exist_ok=True)
             with open(LAST_ADDRESS, "w") as last:
                 last.write(str(host))
-            return f"{ROOM_NETWORK}{host}"
-    raise RoomError("no free Server Room addresses are left")
+            return f"{SPACE_NETWORK}{host}"
+    raise SpaceError("no free Virtual Space addresses are left")
 
 
 def pin_address(name, ip):
-    gateway = f"{ROOM_NETWORK}1"
+    gateway = f"{SPACE_NETWORK}1"
     netplan = (
         "network:\n  version: 2\n  ethernets:\n    eth0:\n"
         f"      addresses: [{ip}/24]\n      routes: [{{to: default, via: {gateway}}}]\n"
@@ -205,7 +205,7 @@ def pin_address(name, ip):
 
 def create(args):
     if not NAME_PATTERN.match(args.name):
-        raise RoomError("names use lowercase letters, digits and hyphens, start with a letter and are at most 63 characters")
+        raise SpaceError("names use lowercase letters, digits and hyphens, start with a letter and are at most 63 characters")
     sleep = sleep_settings(args)
     policy = ask_backup_policy(args.name)
     config = {
@@ -213,11 +213,11 @@ def create(args):
         "limits.memory": args.memory,
         "limits.processes": str(args.processes),
         **sleep,
-        **{f"user.room.backup.{key}": value for key, value in policy.items()},
+        **{f"user.space.backup.{key}": value for key, value in policy.items()},
         **snapshot_settings(policy),
     }
     if args.app_port:
-        config["user.room.app-port"] = str(args.app_port)
+        config["user.space.app-port"] = str(args.app_port)
     flags = [item for key, value in config.items() for item in ("-c", f"{key}={value}")]
     ip = free_address()
     incus("launch", args.image, args.name, *flags, "-d", f"root,size={args.disk}",
@@ -227,19 +227,19 @@ def create(args):
     incus("exec", args.name, "--", "ssh-keygen", "-A")
     if args.sleep:
         install_unit(args.name)
-        wake(args.name, sleep.get("user.room.sleep-after", "41m"))
+        wake(args.name, sleep.get("user.space.sleep-after", "41m"))
     print(f"Created {args.name}")
 
 
-def app_ready(room):
-    config = room.get("config", {})
-    port = config.get("user.room.app-port")
-    ip = address(room)
+def app_ready(space):
+    config = space.get("config", {})
+    port = config.get("user.space.app-port")
+    ip = address(space)
     if ip == "-":
         return False
     if not port:
         return True
-    path = config.get("user.room.health-path", "/")
+    path = config.get("user.space.health-path", "/")
     try:
         urllib.request.urlopen(f"http://{ip}:{port}{path}", timeout=3).read(0)
         return True
@@ -261,8 +261,8 @@ def notify(message):
 
 
 def unit_run(args):
-    room = find(args.name)
-    if room["status"] != "Running":
+    space = find(args.name)
+    if space["status"] != "Running":
         incus("start", args.name)
     while not app_ready(find(args.name)):
         if find(args.name)["status"] != "Running":
@@ -274,47 +274,47 @@ def unit_run(args):
 
 
 def unit_stop(args):
-    room = find(args.name)
-    if room.get("config", {}).get("user.room.sleep") == "on" and room["status"] == "Running":
+    space = find(args.name)
+    if space.get("config", {}).get("user.space.sleep") == "on" and space["status"] == "Running":
         incus("stop", args.name)
 
 
 def backup_summary(config):
-    if config.get("user.room.backup.before-change") is None:
+    if config.get("user.space.backup.before-change") is None:
         return "-"
     parts = []
-    if config.get("user.room.backup.before-change") == "yes":
+    if config.get("user.space.backup.before-change") == "yes":
         parts.append("before-change")
-    days = config.get("user.room.backup.nightly-keep-days", "0")
+    days = config.get("user.space.backup.nightly-keep-days", "0")
     if days != "0":
         parts.append(f"nightly:{days}d")
-    if config.get("user.room.backup.provider") == "yes":
+    if config.get("user.space.backup.provider") == "yes":
         parts.append("provider")
     return ",".join(parts) or "none"
 
 
-def address(room):
-    eth0 = ((room.get("state") or {}).get("network") or {}).get("eth0", {})
+def address(space):
+    eth0 = ((space.get("state") or {}).get("network") or {}).get("eth0", {})
     found = [a["address"] for a in eth0.get("addresses", []) if a.get("family") == "inet"]
-    return found[0] if found else room.get("expanded_devices", {}).get("eth0", {}).get("ipv4.address", "-")
+    return found[0] if found else space.get("expanded_devices", {}).get("eth0", {}).get("ipv4.address", "-")
 
 
-def list_rooms(_args):
+def list_spaces(_args):
     rows = [("NAME", "STATE", "CPU", "MEMORY", "PROCESSES", "DISK", "SLEEP", "BACKUP", "ADDRESS")]
-    for room in sorted(all_rooms(), key=lambda i: i["name"]):
-        config = room.get("config", {})
-        root_disk = room.get("expanded_devices", {}).get("root", {})
+    for space in sorted(all_spaces(), key=lambda i: i["name"]):
+        config = space.get("config", {})
+        root_disk = space.get("expanded_devices", {}).get("root", {})
         rows.append(
             (
-                room["name"],
-                room["status"],
+                space["name"],
+                space["status"],
                 config.get("limits.cpu", "-"),
                 config.get("limits.memory", "-"),
                 config.get("limits.processes", "-"),
                 root_disk.get("size", "-"),
-                config.get("user.room.sleep", "-"),
+                config.get("user.space.sleep", "-"),
                 backup_summary(config),
-                address(room),
+                address(space),
             )
         )
     widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
@@ -323,7 +323,7 @@ def list_rooms(_args):
 
 
 def set_caps(args):
-    room = find(args.name)
+    space = find(args.name)
     changes = {
         key: str(value)
         for key, value in (("limits.cpu", args.cpu), ("limits.memory", args.memory), ("limits.processes", args.processes))
@@ -331,8 +331,8 @@ def set_caps(args):
     }
     changes.update(sleep_settings(args))
     if not changes and args.disk is None:
-        raise RoomError("nothing to change")
-    snapshot_before_change(room, "set")
+        raise SpaceError("nothing to change")
+    snapshot_before_change(space, "set")
     if changes:
         incus("config", "set", args.name, *(f"{key}={value}" for key, value in changes.items()))
     if args.disk is not None:
@@ -341,8 +341,8 @@ def set_caps(args):
         remove_unit(args.name)
     elif args.sleep:
         install_unit(args.name)
-        if room["status"] == "Running":
-            wake(args.name, changes.get("user.room.sleep-after", room["config"].get("user.room.sleep-after", "41m")))
+        if space["status"] == "Running":
+            wake(args.name, changes.get("user.space.sleep-after", space["config"].get("user.space.sleep-after", "41m")))
     print(f"Updated {args.name}")
 
 
@@ -352,43 +352,43 @@ SITE_KINDS = {"preview": ("Preview", "previews"), "staging": ("Staging Site", "s
 def site_label(kind, name, project):
     title = SITE_KINDS[kind][0]
     if not SITE_NAME.match(name):
-        raise RoomError(f"a {title} name is at least 3 lowercase letters, digits or single hyphens, and starts and ends with a letter or digit")
+        raise SpaceError(f"a {title} name is at least 3 lowercase letters, digits or single hyphens, and starts and ends with a letter or digit")
     if not SITE_PROJECT.match(project):
-        raise RoomError(f"a {title} project uses only lowercase letters and digits")
+        raise SpaceError(f"a {title} project uses only lowercase letters and digits")
     label = f"{name}--{project}"
     if len(label) > 63:
-        raise RoomError(f"{label} is longer than 63 characters")
+        raise SpaceError(f"{label} is longer than 63 characters")
     return label
 
 
 def site_add(args):
     title, zone = SITE_KINDS[args.kind]
-    room = find(args.room)
-    port = room.get("config", {}).get("user.room.app-port")
+    space = find(args.space)
+    port = space.get("config", {}).get("user.space.app-port")
     if not port:
-        raise RoomError(f"{args.room} has no app port; set one with room create --app-port")
+        raise SpaceError(f"{args.space} has no app port; set one with space create --app-port")
     label = site_label(args.kind, args.name, args.project)
     client_domain = getattr(args, "domain", None)
     if client_domain is not None and not CLIENT_DOMAIN.match(client_domain):
-        raise RoomError(f"{client_domain} is not a domain name")
-    for other in all_rooms():
+        raise SpaceError(f"{client_domain} is not a domain name")
+    for other in all_spaces():
         config = other.get("config", {})
-        if other["name"] != args.room and f"user.room.{args.kind}.{label}" in config:
-            raise RoomError(f"{other['name']} already has the {title} {label}")
-        if client_domain and other["name"] != args.room and client_domain in config.values():
-            raise RoomError(f"{other['name']} already serves {client_domain}")
+        if other["name"] != args.space and f"user.space.{args.kind}.{label}" in config:
+            raise SpaceError(f"{other['name']} already has the {title} {label}")
+        if client_domain and other["name"] != args.space and client_domain in config.values():
+            raise SpaceError(f"{other['name']} already serves {client_domain}")
     password = args.password or secrets.token_urlsafe(12)
     hashed = subprocess.run(
         ["caddy", "hash-password", "--plaintext", password], capture_output=True, text=True, check=True
     ).stdout.strip()
-    settings = [f"user.room.{args.kind}.{label}={hashed}"]
+    settings = [f"user.space.{args.kind}.{label}={hashed}"]
     if client_domain:
-        settings.append(f"user.room.{args.kind}-domain.{label}={client_domain}")
-    incus("config", "set", args.room, *settings)
+        settings.append(f"user.space.{args.kind}-domain.{label}={client_domain}")
+    incus("config", "set", args.space, *settings)
     with open(DOMAIN_FILE) as domain_file:
         domain = domain_file.read().strip()
     address = f"{label}.{zone}.{domain}"
-    print(f"{title} https://{address} serves {args.room} port {port}")
+    print(f"{title} https://{address} serves {args.space} port {port}")
     print(f"User: {args.kind}  Password: {password}")
     print(f"DNS: *.{zone}.{domain} needs A (and AAAA) records pointing at the Host, once for all {title}s.")
     if client_domain:
@@ -396,11 +396,11 @@ def site_add(args):
 
 
 def site_remove(args):
-    find(args.room)
+    find(args.space)
     label = site_label(args.kind, args.name, args.project)
-    incus("config", "unset", args.room, f"user.room.{args.kind}.{label}")
+    incus("config", "unset", args.space, f"user.space.{args.kind}.{label}")
     if args.kind == "staging":
-        incus("config", "unset", args.room, f"user.room.staging-domain.{label}")
+        incus("config", "unset", args.space, f"user.space.staging-domain.{label}")
     print(f"Removed {SITE_KINDS[args.kind][0]} {label}")
 
 
@@ -414,8 +414,8 @@ def stop(args):
 
 def start(args):
     config = find(args.name).get("config", {})
-    if config.get("user.room.sleep") == "on" and os.path.exists(unit_path(args.name)):
-        wake(args.name, config.get("user.room.sleep-after", "41m"))
+    if config.get("user.space.sleep") == "on" and os.path.exists(unit_path(args.name)):
+        wake(args.name, config.get("user.space.sleep-after", "41m"))
     else:
         incus("start", args.name)
     print(f"Started {args.name}")
@@ -429,16 +429,16 @@ def delete(args):
 
 
 def add_sleep_options(command):
-    command.add_argument("--sleep-after", help="idle time before Auto-Sleep stops the room, such as 41m (default 41m)")
+    command.add_argument("--sleep-after", help="idle time before Auto-Sleep stops the space, such as 41m (default 41m)")
     command.add_argument("--sleep-wait", choices=("page", "hold"), help="while waking, show a starting page (default) or hold the request")
     command.add_argument("--health-path", help="path that answers once the app is ready (default /)")
 
 
 def parser():
-    root = argparse.ArgumentParser(prog="room", description="Manage Server Rooms.")
+    root = argparse.ArgumentParser(prog="space", description="Manage Virtual Spaces.")
     commands = root.add_subparsers(dest="command", required=True)
 
-    create_cmd = commands.add_parser("create", help="create a capped Server Room")
+    create_cmd = commands.add_parser("create", help="create a capped Virtual Space")
     create_cmd.add_argument("name")
     create_cmd.add_argument("--cpu", type=int, default=1, help="CPU cores (default 1)")
     create_cmd.add_argument("--memory", default="1GiB", help="RAM cap (default 1GiB)")
@@ -450,7 +450,7 @@ def parser():
     add_sleep_options(create_cmd)
     create_cmd.set_defaults(func=create)
 
-    set_cmd = commands.add_parser("set", help="change a Server Room's caps")
+    set_cmd = commands.add_parser("set", help="change a Virtual Space's caps")
     set_cmd.add_argument("name")
     set_cmd.add_argument("--cpu", type=int)
     set_cmd.add_argument("--memory")
@@ -461,11 +461,11 @@ def parser():
     set_cmd.set_defaults(func=set_caps)
 
     for kind, (title, _zone) in SITE_KINDS.items():
-        kind_cmd = commands.add_parser(kind, help=f"share a room's app at a password-protected {title} address")
+        kind_cmd = commands.add_parser(kind, help=f"share a space's app at a password-protected {title} address")
         actions = kind_cmd.add_subparsers(dest=f"{kind}_command", required=True)
         for action, func in (("add", site_add), ("remove", site_remove)):
             command = actions.add_parser(action, help=f"{action} a {title}")
-            command.add_argument("room")
+            command.add_argument("space")
             command.add_argument("name", help="label or commit hash, at least 3 characters")
             command.add_argument("project", help="letters and digits only")
             if action == "add":
@@ -474,13 +474,13 @@ def parser():
                     command.add_argument("--domain", help="the client's own subdomain, pointed here by CNAME")
             command.set_defaults(func=func, kind=kind)
 
-    commands.add_parser("list", help="list Server Rooms").set_defaults(func=list_rooms)
+    commands.add_parser("list", help="list Virtual Spaces").set_defaults(func=list_spaces)
     for name, func, text in (
-        ("stop", stop, "stop a Server Room and keep its data"),
-        ("start", start, "start a stopped Server Room"),
-        ("delete", delete, "delete a Server Room and everything it owns"),
-        ("unit-run", unit_run, "run by a room's Auto-Sleep unit: start it and wait for its app"),
-        ("unit-stop", unit_stop, "run by a room's Auto-Sleep unit: stop it"),
+        ("stop", stop, "stop a Virtual Space and keep its data"),
+        ("start", start, "start a stopped Virtual Space"),
+        ("delete", delete, "delete a Virtual Space and everything it owns"),
+        ("unit-run", unit_run, "run by a space's Auto-Sleep unit: start it and wait for its app"),
+        ("unit-stop", unit_stop, "run by a space's Auto-Sleep unit: stop it"),
     ):
         command = commands.add_parser(name, help=text)
         command.add_argument("name")
@@ -492,8 +492,8 @@ def main():
     args = parser().parse_args()
     try:
         args.func(args)
-    except RoomError as error:
-        print(f"room: {error}", file=sys.stderr)
+    except SpaceError as error:
+        print(f"space: {error}", file=sys.stderr)
         sys.exit(1)
 
 

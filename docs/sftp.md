@@ -7,7 +7,7 @@ Virtual Spaces have no public SSH port. You reach one through an SSH port forwar
 On the Host, run:
 
 ```sh
-incus exec control -- room list
+incus exec control -- space list
 ```
 
 Note the space's `ADDRESS`, for example `10.150.0.42`.
