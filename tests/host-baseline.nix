@@ -335,6 +335,7 @@ in
         assert unit_state("nap") == "active", unit_state("nap")
         space("set nap --sleep-after 45s")
         host.wait_until_succeeds("incus file pull edge/etc/caddy/Caddyfile - | grep -q 'session_duration 45s'", timeout=60)
+        host.wait_until_succeeds('test "$(systemctl is-active edge-sync.service || true)" = inactive', timeout=60)
         client.succeed(f"{nap_curl} -u preview:zz https://{nap}/ | grep -q nap-page")
         try:
             host.wait_until_succeeds("incus list nap --project spaces -c s --format csv | grep -qx STOPPED", timeout=240)
