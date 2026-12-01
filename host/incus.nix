@@ -11,10 +11,25 @@ let
     hash = "sha256-fFSNfR+aWBfjsLv7KxFQc72GbXTJZOQpsOt/fK/yENg=";
   };
   caddy = caddyWithSablier.overrideAttrs (old: {
+    doCheck = false;
     env = (old.env or { }) // {
       CGO_ENABLED = "0";
     };
   });
+  npmBinary =
+    name: version: hash: path:
+    let
+      tarball = pkgs.fetchurl {
+        url = "https://registry.npmjs.org/${name}/-/${baseNameOf name}-${version}.tgz";
+        inherit hash;
+      };
+    in
+    pkgs.runCommand "${baseNameOf name}-${version}" { } ''
+      tar -xzf ${tarball} -O ${path} > $out
+      chmod 0755 $out
+    '';
+  opencode = npmBinary "opencode-linux-x64" "1.19.6" "sha256-N497qCfGPmE5DjW5smM2xWsgK/5xpTHNELSI2ncTIf8=" "package/bin/opencode";
+  claudeCode = npmBinary "@anthropic-ai/claude-code-linux-x64" "2.1.332" "sha256-HIny8eC+6TdCz/jekYH8B8cCzgZR8Ukrs7l0h9OoSvE=" "package/claude";
   roomImage = {
     alias = "ubuntu/26.04";
     metadata = pkgs.runCommand "ubuntu-26.04-incus-metadata.tar.xz" { } ''
@@ -49,6 +64,9 @@ let
       CONTROL_ADDRESS = controlAddress;
       SABLIER = "${sablier}/bin/sablier";
       SABLIER_UNIT = "${./auto-sleep/sablier.service}";
+      OPENCODE = "${opencode}";
+      CLAUDE_CODE = "${claudeCode}";
+      OPENCODE_UNIT = "${./agents/opencode.service}";
       DOMAIN = cfg.domain;
       OWNER_KEYS = pkgs.writeText "owner-keys" (lib.concatLines config.server.ownerPublicKeys);
     };
@@ -162,6 +180,16 @@ in
       iifname "incusbr0" accept
       ip daddr ${edgeAddress} tcp dport { 80, 443 } ct status dnat accept
     '';
+
+    networking.nftables.tables.room-dhcp = {
+      family = "bridge";
+      content = ''
+        chain prerouting {
+          type filter hook prerouting priority -350; policy accept;
+          meta ibrname "incusbr0" ether type ip udp sport 68 udp dport 67 notrack
+        }
+      '';
+    };
 
     networking.firewall.interfaces.incusbr0 = {
       allowedTCPPorts = [

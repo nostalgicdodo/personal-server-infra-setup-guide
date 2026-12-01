@@ -19,3 +19,16 @@ Single-context: `GLOSSARY.md` at the root, decision records in `__this-project/d
 - `flake.nix` exposes `nixosConfigurations.host`, built from `host/baseline.nix` (the Host Baseline) plus the untracked `server.nix` (this server's values; start from `server.example.nix`). Build it on the Host with `nixos-rebuild switch --flake path:<repo>#host`, because a plain git flake can't see untracked files.
 - Before each push, run `nix build .#checks.x86_64-linux.store-paths` (seconds, no KVM). It catches repo files that never reach the Host's closure, which otherwise costs a full CI round.
 - The end-to-end NixOS VM test is `tests/host-baseline.nix`. Run it with `nix build .#checks.x86_64-linux.host-baseline` (needs KVM). CI runs it on every pull request and every push to `main`. Later tickets extend this test rather than adding new test seams.
+
+## Server work
+
+You may be running in the Control Room on the server itself. Before you change anything, read:
+
+- `GLOSSARY.md` for the terms (Host, Server Room, Control Room, Owner and so on).
+- `docs/design.md`, the design log: what was decided and why.
+- `__this-project/decisions/` for the decision records.
+- `adapters/` for what this server's hosting plan gives and takes away.
+
+The Control Room can manage Server Rooms with the `room` command, but it can't change the Host. Host changes go through this repo, and the Owner applies them with `nixos-rebuild`.
+
+Per-server values (domain, Owner user, public keys, disk and RAM sizes) live in the Owner's untracked `server.nix`, not in this repo. If you need one you don't have, ask the Owner. Don't guess it and don't commit it.

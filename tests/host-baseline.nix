@@ -126,9 +126,32 @@ in
     with subtest("bootstrap is idempotent"):
         host.wait_for_unit("incus-preseed.service")
         host.succeed("server-bootstrap")
+        for name in ["control", "scratchpad", "edge"]:
+            host.fail(f"incus exec {name} -n -T -- systemctl is-failed -q systemd-networkd-wait-online.service")
         first = room_state()
         host.succeed("server-bootstrap")
         assert room_state() == first, f"{first}\n!=\n{room_state()}"
+
+    with subtest("the Control Room has OpenCode on localhost only, Claude Code, and a deploy key that stays inside"):
+        out = host.succeed("server-bootstrap 2>&1")
+        public = host.succeed("incus exec control -n -T -- cat /root/.ssh/deploy_key.pub").strip()
+        assert public.startswith("ssh-ed25519 ") and public in out, out
+        assert "PRIVATE KEY" not in out, out
+        assert host.succeed("incus exec control -n -T -- stat -c %a /root/.ssh/deploy_key").strip() == "600"
+        assert host.succeed("incus exec control -n -T -- ssh -G github.com").count("deploy_key") >= 1
+        print(host.succeed("incus exec control -n -T -- opencode --version"))
+        print(host.succeed("incus exec control -n -T -- claude --version"))
+        host.fail("incus exec control -n -T -- test -e /root/.claude/.credentials.json")
+        host.fail("incus exec control -n -T -- test -e /root/.local/share/opencode/auth.json")
+        host.wait_until_succeeds("incus exec control -n -T -- ss -Hltn 'sport = :4096' | grep -q 4096", timeout=120)
+        listeners = host.succeed("incus exec control -n -T -- ss -Hltn 'sport = :4096'")
+        assert all(line.split()[3].startswith("127.0.0.1:") for line in listeners.splitlines()), listeners
+        code = "curl -s -m 10 -o /dev/null -w '%{http_code}' "
+        anonymous = host.succeed(f"incus exec control -n -T -- {code} http://127.0.0.1:4096/global/config")
+        signed_in = host.succeed(f"incus exec control -n -T -- sh -c \". /etc/opencode/env && {code} -u opencode:\\$OPENCODE_SERVER_PASSWORD http://127.0.0.1:4096/global/health\"")
+        assert (anonymous, signed_in) == ("401", "200"), (anonymous, signed_in, host.execute("incus exec control -n -T -- journalctl -u opencode -n 40 --no-pager")[1])
+        control_ip = host.succeed("incus list control -c 4 --format csv").split()[0]
+        host.fail(f"timeout 5 bash -c '</dev/tcp/{control_ip}/4096'")
 
     with subtest("storage pool is one btrfs file of about 75% of the disk"):
         pool = json.loads(host.succeed("incus query /1.0/storage-pools/default"))
@@ -163,6 +186,7 @@ in
         assert room_config("web2")["config"]["user.room.backup.before-change"] == "no"
 
     with subtest("list shows state, caps, sleep policy and backup policy"):
+        host.wait_until_succeeds("test $(incus list --project rooms -c 4 --format csv | grep -c 10.150.0.) -ge 2", timeout=180)
         listing = room("list")
         rows = {line.split()[0]: line.split() for line in listing.splitlines()[1:]}
         assert rows["web1"][:8] == ["web1", "Running", "1", "512MiB", "300", "2GiB", "on", "before-change,nightly:7d,provider"], listing
@@ -187,6 +211,14 @@ in
         client.wait_until_succeeds(f"sftp {ssh_opts} -i /root/id -P 2222 -b /tmp/sftp-batch root@localhost", timeout=120)
         assert client.succeed("cat /tmp/down.txt").strip() == "round-trip"
         assert in_room("web1", "cat /root/up.txt").strip() == "round-trip"
+
+    with subtest("the documented port forward opens the OpenCode web UI on the Owner's desktop"):
+        control_ip = host.succeed("incus list control -c 4 --format csv").split()[0]
+        jump = f"-o ProxyCommand='ssh {ssh_opts} -i /root/id -W %h:%p owner@host'"
+        client.succeed(f"ssh -n -f -N -o ExitOnForwardFailure=yes -o BatchMode=yes {ssh_opts} {jump} -i /root/id -L 4096:127.0.0.1:4096 root@{control_ip} >/dev/null 2>&1")
+        password = host.succeed("incus exec control -n -T -- cat /etc/opencode/env").strip().split("=", 1)[1]
+        client.wait_until_succeeds(f"curl -sf -m 10 -o /dev/null -u opencode:{password} http://127.0.0.1:4096/global/health", timeout=60)
+        assert client.succeed("curl -s -m 10 -o /dev/null -w '%{http_code}' http://127.0.0.1:4096/global/config").strip() == "401"
 
     with subtest("no room's SSH port is reachable from outside the Host"):
         client.succeed("ip route replace 10.150.0.0/24 via $(getent ahostsv4 host | head -1 | cut -d' ' -f1)")
@@ -251,16 +283,7 @@ in
         print(host.execute(
             f"incus exec control -n -T -- sh -c 'systemctl status room-{name}; journalctl -u sablier -u room-{name} -n 60 --no-pager' 2>&1;"
             " incus list --project rooms; incus file pull edge/etc/caddy/Caddyfile -;"
-            f" cat /var/lib/incus/networks/incusbr0/dnsmasq.hosts/rooms_{name}.eth0 /var/lib/incus/networks/incusbr0/dnsmasq.leases;"
-            f" incus query /1.0/instances/{name}?project=rooms;"
-            " incus network acl show room-isolation; ps -o pid,lstart,args -C dnsmasq;"
-            " nft list ruleset | grep -n -i -E 'dhcp|udp dport 67|bootp|incus' | head -40;"
-            f" timeout -s KILL 60 incus exec {name} --project rooms -n -T -- sh -c 'networkctl renew eth0; sleep 15; ip -4 addr show eth0';"
-            f" veth=$(incus query /1.0/instances/{name}/state?project=rooms | grep -o '\"host_name\": \"[^\"]*' | cut -d'\"' -f4); echo HOSTVETH $veth;"
-            " nft list ruleset | grep -n -B2 -A8 \"$veth\" | head -80;"
-            " incus network show incusbr0;"
-            f" incus config device override {name} eth0 security.acls= --project rooms 2>&1 || incus config device set {name} eth0 security.acls= --project rooms;"
-            f" incus restart {name} --project rooms; sleep 25; echo NOACL; incus list {name} --project rooms -c 4 --format csv"
+            f" incus info {name} --project rooms --show-log 2>&1 | tail -40"
         )[1])
 
     def unit_state(name):
@@ -377,7 +400,7 @@ in
     with subtest("the default policy takes nightly snapshots that expire"):
         config = room_config("web1")["config"]
         assert config["snapshots.schedule"] == "@daily" and config["snapshots.expiry"] == "7d", config
-        host.succeed("incus config set web1 snapshots.schedule='* * * * *' snapshots.expiry=2M --project rooms")
+        host.succeed("incus config set web1 snapshots.schedule='* * * * *' snapshots.expiry=1M --project rooms")
         host.wait_until_succeeds("incus query '/1.0/instances/web1/snapshots?project=rooms' | grep -q nightly-", timeout=180)
         first = next(n for n in snapshots("web1") if n.startswith("nightly-"))
         host.wait_until_succeeds(f"! incus query '/1.0/instances/web1/snapshots?project=rooms' | grep -qF '/{first}?'", timeout=420)

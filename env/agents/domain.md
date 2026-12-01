@@ -18,7 +18,7 @@ This repo is single-context:
 /
 ├── GLOSSARY.md
 ├── __this-project/decisions/
-│   ├── 0001-incus-system-containers-as-server-rooms.md
+│   ├── 0001-incus-system-containers-as-virtual-spaces.md
 │   └── 0002-sablier-systemd-bridge-for-auto-sleep.md
 ├── docs/design.md          ← running design log
 └── adapters/               ← Host Adapters, one per hosting plan
@@ -34,4 +34,4 @@ If the concept you need isn't in the glossary yet, that's a signal: either you'r
 
 If your output contradicts an existing ADR, surface it explicitly rather than silently overriding:
 
-> _Contradicts ADR-0001 (Incus system containers as Server Rooms), but worth reopening because…_
+> _Contradicts ADR-0001 (Incus system containers as Virtual Spaces), but worth reopening because…_

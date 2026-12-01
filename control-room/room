@@ -16,13 +16,13 @@ import urllib.request
 
 DEFAULT_IMAGE = "ubuntu/26.04"
 OWNER_KEYS = "/etc/room/owner-keys"
+ROOM_NETWORK = "10.150.0."
+ROOM_HOSTS = range(100, 255)
+LAST_ADDRESS = "/var/lib/room/last-address"
 DOMAIN_FILE = "/etc/room/domain"
 SITE_NAME = re.compile(r"^(?!.*--)[a-z0-9][a-z0-9-]+[a-z0-9]$")
 SITE_PROJECT = re.compile(r"^[a-z0-9]+$")
 CLIENT_DOMAIN = re.compile(r"^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
-ROOM_NETWORK = "10.150.0."
-ROOM_HOSTS = range(100, 255)
-LAST_ADDRESS = "/var/lib/room/last-address"
 SABLIER = "http://127.0.0.1:10000"
 UNIT_DIR = "/etc/systemd/system"
 SLEEP_AFTER = re.compile(r"^[1-9][0-9]{0,4}[smh]$")
