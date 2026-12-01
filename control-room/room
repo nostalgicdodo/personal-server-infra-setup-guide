@@ -114,6 +114,10 @@ def unit_path(name):
     return f"{UNIT_DIR}/{unit_name(name)}"
 
 
+def anchor_path(name):
+    return f"{UNIT_DIR}/sablier.service.d/{unit_name(name)}.conf"
+
+
 def systemctl(*args, check=True):
     result = subprocess.run(["systemctl", *args], stdin=subprocess.DEVNULL, capture_output=True, text=True)
     if check and result.returncode != 0:
@@ -146,6 +150,9 @@ def install_unit(name):
             f"ExecStart=/usr/local/bin/room unit-run {name}\nExecStopPost=-/usr/local/bin/room unit-stop {name}\n\n"
             "[X-Sablier]\nEnable=true\n"
         )
+    os.makedirs(os.path.dirname(anchor_path(name)), exist_ok=True)
+    with open(anchor_path(name), "w") as anchor:
+        anchor.write(f"[Unit]\nAfter={unit_name(name)}\n")
     systemctl("daemon-reload")
 
 
@@ -153,6 +160,8 @@ def remove_unit(name):
     if os.path.exists(unit_path(name)):
         systemctl("stop", unit_name(name), check=False)
         os.remove(unit_path(name))
+        if os.path.exists(anchor_path(name)):
+            os.remove(anchor_path(name))
         systemctl("daemon-reload")
 
 

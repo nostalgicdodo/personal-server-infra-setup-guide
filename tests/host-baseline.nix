@@ -368,6 +368,7 @@ in
         host.wait_until_succeeds("incus exec edge -n -T -- systemctl is-active -q caddy", timeout=30)
         host.succeed("incus stop nap --project rooms")
         host.wait_until_succeeds('test "$(incus exec control -n -T -- systemctl is-active room-nap.service || true)" = inactive', timeout=60)
+        host.wait_until_succeeds("incus exec control -n -T -- systemctl list-units --all --no-legend room-nap.service | grep -q inactive", timeout=10)
         time.sleep(12)
         held = client.succeed(f"curl -sk -i -m 150 --resolve {nap}:443:{host_ip} -u preview:zz https://{nap}/")
         if "nap-page" not in held:
@@ -386,6 +387,7 @@ in
     with subtest("delete removes the room's sleep unit"):
         room("delete nap")
         host.fail("incus exec control -n -T -- test -e /etc/systemd/system/room-nap.service")
+        host.fail("incus exec control -n -T -- test -e /etc/systemd/system/sablier.service.d/room-nap.service.conf")
         assert unit_state("nap") == "inactive", unit_state("nap")
 
     with subtest("Control Room cannot change the Host, the Control Room or the Scratchpad Room"):
