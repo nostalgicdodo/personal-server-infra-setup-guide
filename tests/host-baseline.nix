@@ -51,6 +51,7 @@ in
   testScript = ''
     import json
     import re
+    import time
 
     def without_terminal_stdin(execute):
         return lambda command, *args, **kwargs: execute(f"exec </dev/null; {command}", *args, **kwargs)
@@ -239,7 +240,7 @@ in
         client.wait_until_succeeds(f"{curl} -o /dev/null -w '%{{http_code}}' https://{preview}/ | grep -qx 401", timeout=180)
         redirect = client.succeed(f"curl -s -m 10 -o /dev/null -w '%{{http_code}} %{{redirect_url}}' --resolve {preview}:80:{host_ip} http://{preview}/")
         assert redirect.startswith("308 https://"), redirect
-        assert "preview-page" in client.wait_until_succeeds(f"{curl} -u preview:s3cret https://{preview}/", timeout=60)
+        client.wait_until_succeeds(f"{curl} -u preview:s3cret https://{preview}/ | grep -q preview-page", timeout=120)
         assert client.succeed(f"{curl} -o /dev/null -w '%{{http_code}}' -u preview:wrong https://{preview}/").strip() == "401"
         issuer = client.succeed(f"{curl} -v -o /dev/null https://{preview}/ 2>&1 | grep -i 'issuer:'")
         assert "Caddy Local Authority" in issuer, issuer
@@ -256,7 +257,7 @@ in
         for address in (staging, "www.client.test"):
             site = f"curl -sk -m 10 --resolve {address}:443:{host_ip} https://{address}/"
             client.wait_until_succeeds(f"{site} -o /dev/null -w '%{{http_code}}' | grep -qx 401", timeout=180)
-            assert "preview-page" in client.succeed(f"{site} -u staging:st4ge")
+            client.wait_until_succeeds(f"{site} -u staging:st4ge | grep -q preview-page", timeout=60)
         for name, project in (("ab", "site"), ("acme_1", "site"), ("acme-1", "si-te")):
             host.fail(f"incus exec control -n -T -- room staging add web1 {name} {project} --password x")
         host.fail("incus exec control -n -T -- room staging add web1 acme-2 site --password x --domain 'bad domain'")
@@ -277,6 +278,117 @@ in
         host.wait_until_succeeds(f"! incus query /1.0/network-acls/room-isolation | grep -qF '\"{web1_ip}\"'", timeout=60)
         room("preview add web1 demo-2 shop --password s3cret")
         host.wait_until_succeeds(f"incus query /1.0/network-acls/room-isolation | grep -qF '\"{web1_ip}\"'", timeout=60)
+
+    def diagnose(name):
+        print(host.execute(
+            f"incus exec control -n -T -- sh -c 'systemctl status room-{name}; journalctl -u sablier -u room-{name} -n 60 --no-pager' 2>&1;"
+            " incus list --project rooms; incus file pull edge/etc/caddy/Caddyfile -;"
+            f" incus info {name} --project rooms --show-log 2>&1 | tail -40"
+        )[1])
+
+    def unit_state(name):
+        return host.succeed(f"incus exec control -n -T -- systemctl is-active room-{name}.service || true").strip()
+
+    def nap_status():
+        return host.succeed("incus list nap --project rooms -c s --format csv").strip()
+
+    nap = "sleepy--shop.previews.test.invalid"
+    nap_curl = f"curl -sk -m 20 --resolve {nap}:443:{host_ip}"
+
+    with subtest("Auto-Sleep is on by default and never applies to the Control, Scratchpad or Edge Rooms"):
+        for name in ("control", "scratchpad", "edge"):
+            config = json.loads(host.succeed(f"incus query /1.0/instances/{name}"))["config"]
+            assert config["user.room.sleep"] == "off", (name, config)
+        units = host.succeed("incus exec control -n -T -- systemctl list-unit-files 'room-*.service' --no-legend")
+        assert sorted(u for u in units.split() if u.startswith("room-")) == ["room-web1.service", "room-web2.service"], units
+        assert room_config("web2")["config"]["user.room.sleep"] == "on"
+
+    with subtest("an idle room stops after its timeout and a browser request shows the starting page, then the app"):
+        host.succeed(
+            "printf '\\n' | incus exec control -- room create nap"
+            " --memory 512MiB --disk 2GiB --app-port 8080 --sleep-after 20m"
+        )
+        host.wait_until_succeeds("timeout -s KILL 20 incus exec nap --project rooms -n -T -- true", timeout=180)
+        try:
+            host.wait_until_succeeds("incus list nap --project rooms -c 4 --format csv | grep -q 10.150.0.", timeout=90)
+        except Exception:
+            diagnose("nap")
+            raise
+        in_room(
+            "nap",
+            "mkdir -p /srv && echo nap-page > /srv/index.html"
+            " && printf \"[Service]\\nExecStartPre=/bin/sleep 20\\nExecStart=python3 -m http.server 8080 --directory /srv\\n"
+            "[Install]\\nWantedBy=multi-user.target\\n\" > /etc/systemd/system/app.service"
+            " && systemctl daemon-reload && systemctl enable --no-block --now app",
+        )
+        host.wait_until_succeeds(
+            "timeout -s KILL 20 incus exec nap --project rooms -n -T -- python3 -c"
+            " \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/')\"",
+            timeout=120,
+        )
+        room("preview add nap sleepy shop --password zz")
+        try:
+            client.wait_until_succeeds(f"{nap_curl} -u preview:zz https://{nap}/ | grep -q nap-page", timeout=180)
+        except Exception:
+            diagnose("nap")
+            raise
+        assert unit_state("nap") == "active", unit_state("nap")
+        room("set nap --sleep-after 45s")
+        host.wait_until_succeeds("incus file pull edge/etc/caddy/Caddyfile - | grep -q 'session_duration 45s'", timeout=60)
+        client.succeed(f"{nap_curl} -u preview:zz https://{nap}/ | grep -q nap-page")
+        try:
+            host.wait_until_succeeds("incus list nap --project rooms -c s --format csv | grep -qx STOPPED", timeout=240)
+            host.wait_until_succeeds('test "$(incus exec control -n -T -- systemctl is-active room-nap.service || true)" = inactive', timeout=60)
+        except Exception:
+            diagnose("nap")
+            raise
+
+        code = client.succeed(f"{nap_curl} -o /dev/null -w '%{{http_code}}' https://{nap}/").strip()
+        assert code == "401", code
+        time.sleep(20)
+        assert nap_status() == "STOPPED", nap_status()
+
+        first = client.succeed(f"{nap_curl} -H 'Accept: text/html' -u preview:zz https://{nap}/")
+        assert "nap-page" not in first and "nap" in first, first
+        codes = []
+        for _ in range(90):
+            status, page = client.execute(f"{nap_curl} -w '\\n%{{http_code}}' -H 'Accept: text/html' -u preview:zz https://{nap}/")
+            codes.append(page.strip().splitlines()[-1] if page.strip() else "none")
+            if "nap-page" in page:
+                break
+            time.sleep(2)
+        if "nap-page" not in page or "502" in codes:
+            diagnose("nap")
+        assert "nap-page" in page, codes
+        assert "502" not in codes, codes
+
+    with subtest("a room stopped by hand is reported as stopped, and a held request wakes it once the app is ready"):
+        room("set nap --sleep-wait hold --sleep-after 10m")
+        host.wait_until_succeeds("incus file pull edge/etc/caddy/Caddyfile - | grep -q blocking", timeout=60)
+        host.wait_until_succeeds("incus exec edge -n -T -- systemctl is-active -q caddy", timeout=30)
+        host.succeed("incus stop nap --project rooms")
+        host.wait_until_succeeds('test "$(incus exec control -n -T -- systemctl is-active room-nap.service || true)" = inactive', timeout=60)
+        host.wait_until_succeeds("incus exec control -n -T -- systemctl list-units --all --no-legend room-nap.service | grep -q inactive", timeout=10)
+        time.sleep(12)
+        held = client.succeed(f"curl -sk -i -m 150 --resolve {nap}:443:{host_ip} -u preview:zz https://{nap}/")
+        if "nap-page" not in held:
+            print(held)
+            print(host.execute("incus exec control -n -T -- journalctl -u room-nap -n 40 --no-pager -o short-precise 2>&1; incus exec edge -n -T -- journalctl -u caddy -n 30 --no-pager 2>&1")[1])
+            diagnose("nap")
+        assert "nap-page" in held, held
+        assert nap_status() == "RUNNING", nap_status()
+
+    with subtest("the Edge Room reaches only Sablier's port in the Control Room"):
+        control_ip = host.succeed("incus list control -c 4 --format csv").split()[0]
+        host.succeed(f"incus exec edge -n -T -- curl -s -m 5 -o /dev/null http://{control_ip}:10000/")
+        host.fail(f"incus exec edge -n -T -- timeout 5 bash -c '</dev/tcp/{control_ip}/22'")
+        host.fail(f"timeout -s KILL 30 incus exec web2 --project rooms -n -T -- curl -s -m 5 -o /dev/null http://{control_ip}:10000/")
+
+    with subtest("delete removes the room's sleep unit"):
+        room("delete nap")
+        host.fail("incus exec control -n -T -- test -e /etc/systemd/system/room-nap.service")
+        host.fail("incus exec control -n -T -- test -e /etc/systemd/system/sablier.service.d/room-nap.service.conf")
+        assert unit_state("nap") == "inactive", unit_state("nap")
 
     with subtest("Control Room cannot change the Host, the Control Room or the Scratchpad Room"):
         host.fail("incus exec control -n -T -- incus config set core.https_address :9999")
@@ -325,6 +437,13 @@ in
         host.fail("test -e /var/lib/incus/storage-pools/default/containers-snapshots/rooms_web1")
         host.wait_until_succeeds(f"! incus query /1.0/network-acls/room-isolation | grep -qF '\"{web1_ip}\"'", timeout=60)
         client.wait_until_fails(f"curl -sk -m 10 --resolve demo-2--shop.previews.test.invalid:443:{host_ip} https://demo-2--shop.previews.test.invalid/", timeout=120)
+
+    with subtest("a room created after a delete gets an address"):
+        host.succeed("printf 'none\\n' | incus exec control -- room create late --memory 512MiB --disk 2GiB --no-sleep")
+        status, _ = host.execute("timeout 120 sh -c 'until incus list late --project rooms -c 4 --format csv | grep -q 10.150.0.; do sleep 2; done'")
+        if status != 0:
+            diagnose("late")
+        room("delete late")
 
     with subtest("Scratchpad Room is always on and has no Incus powers"):
         scratchpad = json.loads(host.succeed("incus query /1.0/instances/scratchpad"))

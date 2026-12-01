@@ -66,6 +66,12 @@ ensure_control_access() {
   incus file push "$OWNER_KEYS" control/etc/room/owner-keys --create-dirs --mode 0644
   incus file push "$CADDY" control/usr/local/bin/caddy --mode 0755
   push_text "$DOMAIN" control/etc/room/domain
+  incus file push "$SABLIER" control/usr/local/bin/sablier.new --mode 0755
+  incus exec control -n -T -- mv -f /usr/local/bin/sablier.new /usr/local/bin/sablier
+  incus file push "$SABLIER_UNIT" control/etc/systemd/system/sablier.service
+  incus exec control -n -T -- systemctl daemon-reload
+  incus exec control -n -T -- systemctl enable sablier
+  incus exec control -n -T -- systemctl restart sablier
 
   incus exec control -- mkdir -p /root/.config/incus/servercerts
   if ! incus exec control -- test -f /root/.config/incus/client.crt; then
@@ -163,7 +169,7 @@ print_deploy_key() {
 
 ensure_api_listener
 ensure_image
-ensure_service_room control 2 4GiB
+ensure_service_room control 2 4GiB -d "eth0,ipv4.address=$CONTROL_ADDRESS"
 ensure_service_room scratchpad 2 4GiB
 ensure_service_room edge 1 1GiB -d "eth0,ipv4.address=$EDGE_ADDRESS"
 ensure_edge

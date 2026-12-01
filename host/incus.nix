@@ -3,7 +3,14 @@ let
   cfg = config.server;
   bridgeAddress = "10.150.0.1";
   edgeAddress = "10.150.0.2";
-  caddy = pkgs.caddy.overrideAttrs (old: {
+  controlAddress = "10.150.0.3";
+  sablierPort = "10000";
+  sablier = pkgs.callPackage ./auto-sleep/sablier.nix { };
+  caddyWithSablier = pkgs.caddy.withPlugins {
+    plugins = [ "github.com/sablierapp/sablier-caddy-plugin@v1.0.2" ];
+    hash = "sha256-fFSNfR+aWBfjsLv7KxFQc72GbXTJZOQpsOt/fK/yENg=";
+  };
+  caddy = caddyWithSablier.overrideAttrs (old: {
     doCheck = false;
     env = (old.env or { }) // {
       CGO_ENABLED = "0";
@@ -54,6 +61,9 @@ let
       CADDY = "${caddy}/bin/caddy";
       CADDY_UNIT = "${./edge/caddy.service}";
       EDGE_ADDRESS = edgeAddress;
+      CONTROL_ADDRESS = controlAddress;
+      SABLIER = "${sablier}/bin/sablier";
+      SABLIER_UNIT = "${./auto-sleep/sablier.service}";
       OPENCODE = "${opencode}";
       CLAUDE_CODE = "${claudeCode}";
       OPENCODE_UNIT = "${./agents/opencode.service}";
@@ -73,6 +83,8 @@ let
     runtimeEnv = {
       HOST_ADDRESS = bridgeAddress;
       EDGE_ADDRESS = edgeAddress;
+      CONTROL_ADDRESS = controlAddress;
+      SABLIER_PORT = sablierPort;
       DOMAIN = cfg.domain;
       CADDY_GLOBAL = lib.optionalString (cfg.previewCertificates == "internal") "local_certs";
     };
