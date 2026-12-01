@@ -469,9 +469,9 @@ in
 
     with subtest("a Scratch Space skips the backup question, refuses Previews and sleep, and is deleted when its Lease runs out unless used"):
         host.succeed(
-            "incus exec control -n -T -- sh -c 'mkdir -p /etc/systemd/system/space-expire.timer.d"
-            " && printf \"[Timer]\\nOnActiveSec=10s\\nOnUnitActiveSec=\\nOnUnitActiveSec=10s\\n\" > /etc/systemd/system/space-expire.timer.d/test.conf"
-            " && systemctl daemon-reload && systemctl restart space-expire.timer'"
+            "incus exec control -n -T -- sh -c 'mkdir -p /etc/systemd/system/scratch-expire.timer.d"
+            " && printf \"[Timer]\\nOnActiveSec=10s\\nOnUnitActiveSec=\\nOnUnitActiveSec=10s\\n\" > /etc/systemd/system/scratch-expire.timer.d/test.conf"
+            " && systemctl daemon-reload && systemctl restart scratch-expire.timer'"
         )
         client.succeed("systemd-run --unit internet ncat -lk 9000 --sh-exec 'echo internet'")
         client_ip = client.succeed("ip -4 -o addr show eth1 | awk '{print $4}' | cut -d/ -f1").strip()
@@ -522,7 +522,7 @@ in
             space("stop tmp1")
             assert gone("tmp1") and leftovers("tmp1", tmp1_ip) == [], leftovers("tmp1", tmp1_ip)
         except Exception:
-            print(host.execute("incus exec control -n -T -- journalctl -u space-expire --no-pager -n 50; incus exec control -n -T -- systemctl list-timers --all --no-pager")[1])
+            print(host.execute("incus exec control -n -T -- journalctl -u scratch-expire --no-pager -n 50; incus exec control -n -T -- systemctl list-timers --all --no-pager")[1])
             raise
 
     with subtest("Control Space cannot change the Host, the Control Space or the Personal Space"):
