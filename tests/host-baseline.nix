@@ -369,7 +369,11 @@ in
         host.succeed("incus stop nap --project rooms")
         host.wait_until_succeeds('test "$(incus exec control -n -T -- systemctl is-active room-nap.service || true)" = inactive', timeout=60)
         time.sleep(12)
-        held = client.succeed(f"curl -sk -m 150 --resolve {nap}:443:{host_ip} -u preview:zz https://{nap}/")
+        held = client.succeed(f"curl -sk -i -m 150 --resolve {nap}:443:{host_ip} -u preview:zz https://{nap}/")
+        if "nap-page" not in held:
+            print(held)
+            print(host.execute("incus exec control -n -T -- journalctl -u room-nap -n 40 --no-pager -o short-precise 2>&1; incus exec edge -n -T -- journalctl -u caddy -n 30 --no-pager 2>&1")[1])
+            diagnose("nap")
         assert "nap-page" in held, held
         assert nap_status() == "RUNNING", nap_status()
 
