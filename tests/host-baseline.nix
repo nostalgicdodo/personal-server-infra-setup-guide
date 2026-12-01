@@ -147,8 +147,8 @@ in
         listeners = host.succeed("incus exec control -n -T -- ss -Hltn 'sport = :4096'")
         assert all(line.split()[3].startswith("127.0.0.1:") for line in listeners.splitlines()), listeners
         code = "curl -s -m 10 -o /dev/null -w '%{http_code}' "
-        anonymous = host.succeed(f"incus exec control -n -T -- {code} http://127.0.0.1:4096/global/config")
-        signed_in = host.succeed(f"incus exec control -n -T -- sh -c \". /etc/opencode/env && {code} -u opencode:\\$OPENCODE_SERVER_PASSWORD http://127.0.0.1:4096/global/health\"")
+        anonymous = host.succeed(f"incus exec control -n -T -- {code} http://127.0.0.1:4096/api/config")
+        signed_in = host.succeed(f"incus exec control -n -T -- sh -c \". /etc/opencode/env && {code} -u opencode:\\$OPENCODE_SERVER_PASSWORD http://127.0.0.1:4096/api/config\"")
         assert (anonymous, signed_in) == ("401", "200"), (anonymous, signed_in, host.execute("incus exec control -n -T -- journalctl -u opencode -n 40 --no-pager")[1])
         control_ip = host.succeed("incus list control -c 4 --format csv").split()[0]
         host.fail(f"timeout 5 bash -c '</dev/tcp/{control_ip}/4096'")
@@ -217,8 +217,8 @@ in
         jump = f"-o ProxyCommand='ssh {ssh_opts} -i /root/id -W %h:%p owner@host'"
         client.succeed(f"ssh -n -f -N -o ExitOnForwardFailure=yes -o BatchMode=yes {ssh_opts} {jump} -i /root/id -L 4096:127.0.0.1:4096 root@{control_ip} >/dev/null 2>&1")
         password = host.succeed("incus exec control -n -T -- cat /etc/opencode/env").strip().split("=", 1)[1]
-        client.wait_until_succeeds(f"curl -sf -m 10 -o /dev/null -u opencode:{password} http://127.0.0.1:4096/global/health", timeout=60)
-        assert client.succeed("curl -s -m 10 -o /dev/null -w '%{http_code}' http://127.0.0.1:4096/global/config").strip() == "401"
+        client.wait_until_succeeds(f"curl -sf -m 10 -o /dev/null -u opencode:{password} http://127.0.0.1:4096/api/config", timeout=60)
+        assert client.succeed("curl -s -m 10 -o /dev/null -w '%{http_code}' http://127.0.0.1:4096/api/config").strip() == "401"
 
     with subtest("no space's SSH port is reachable from outside the Host"):
         client.succeed("ip route replace 10.150.0.0/24 via $(getent ahostsv4 host | head -1 | cut -d' ' -f1)")
