@@ -368,6 +368,7 @@ in
         host.wait_until_succeeds("incus exec edge -n -T -- systemctl is-active -q caddy", timeout=30)
         host.succeed("incus stop nap --project rooms")
         host.wait_until_succeeds('test "$(incus exec control -n -T -- systemctl is-active room-nap.service || true)" = inactive', timeout=60)
+        time.sleep(12)
         held = client.succeed(f"curl -sk -m 150 --resolve {nap}:443:{host_ip} -u preview:zz https://{nap}/")
         assert "nap-page" in held, held
         assert nap_status() == "RUNNING", nap_status()
