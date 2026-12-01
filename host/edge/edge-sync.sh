@@ -1,29 +1,29 @@
-# Renders the Edge Room's Caddyfile and the room-isolation network ACL from Server Room metadata.
-# Runs on the Host, because the Control Room may manage neither the Edge Room nor network ACLs.
-# Metadata is untrusted: anything with the Control Room's certificate can write it.
+# Renders the Edge Space's Caddyfile and the space-isolation network ACL from Virtual Space metadata.
+# Runs on the Host, because the Control Space may manage neither the Edge Space nor network ACLs.
+# Metadata is untrusted: anything with the Control Space's certificate can write it.
 
-acl="room-isolation"
+acl="space-isolation"
 
-rooms=$(incus list --project rooms --format json)
+spaces=$(incus list --project spaces --format json)
 
 targets=$(jq -c --arg domain "$DOMAIN" '[.[]
   | .config as $config
   | {
       name: .name,
       ip: (.expanded_devices.eth0["ipv4.address"] // ((.state.network.eth0.addresses // []) | map(select(.family == "inet")) | .[0].address)),
-      sleep: ($config["user.room.sleep"] == "on"),
-      after: ($config["user.room.sleep-after"] // "41m" | if test("^[1-9][0-9]{0,4}[smh]$") then . else "41m" end),
-      wait: ($config["user.room.sleep-wait"] // "page" | if . == "hold" then . else "page" end),
-      port: ($config["user.room.app-port"] // ""),
+      sleep: ($config["user.space.sleep"] == "on"),
+      after: ($config["user.space.sleep-after"] // "41m" | if test("^[1-9][0-9]{0,4}[smh]$") then . else "41m" end),
+      wait: ($config["user.space.sleep-wait"] // "page" | if . == "hold" then . else "page" end),
+      port: ($config["user.space.app-port"] // ""),
       sites: ($config | to_entries | map(
-          (.key | capture("^user\\.room\\.(?<kind>preview|staging)\\.(?<label>.*)$")) as $m
+          (.key | capture("^user\\.space\\.(?<kind>preview|staging)\\.(?<label>.*)$")) as $m
           | select($m != null)
           | {
               kind: $m.kind,
               label: $m.label,
               hash: .value,
               hosts: (["\($m.label).\($m.kind)s.\($domain)"]
-                + ([$config["user.room.\($m.kind)-domain.\($m.label)"] // empty]
+                + ([$config["user.space.\($m.kind)-domain.\($m.label)"] // empty]
                   | map(select(test("^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$")))))
             }
           | select((.label | test("^[a-z0-9][a-z0-9-]*[a-z0-9]--[a-z0-9]+$")) and (.label | length) <= 63
@@ -31,10 +31,10 @@ targets=$(jq -c --arg domain "$DOMAIN" '[.[]
               and (.hash | test("^\\$2[aby]\\$[0-9]{2}\\$[./A-Za-z0-9]{53}$")))))
     }
   | select(.ip != null and (.ip | test("^([0-9]{1,3}\\.){3}[0-9]{1,3}$")) and (.port | test("^[0-9]{1,5}$")) and (.port | tonumber) >= 1 and (.port | tonumber) <= 65535
-      and (.sites | length) > 0)]' <<<"$rooms")
+      and (.sites | length) > 0)]' <<<"$spaces")
 
 rules=$(jq -c --arg host "$HOST_ADDRESS" --arg edge "$EDGE_ADDRESS" --arg control "$CONTROL_ADDRESS" --arg sablier "$SABLIER_PORT" '{
-  description: "Server Rooms accept only the Host, the Control Room, web traffic to the Edge Room, and the Edge Room on the Sablier port and on app ports with a Preview or Staging Site",
+  description: "Virtual Spaces accept only the Host, the Control Space, web traffic to the Edge Space, and the Edge Space on the Sablier port and on app ports with a Preview or Staging Site",
   config: {},
   egress: [],
   ingress: ([
@@ -51,9 +51,9 @@ if [ "$(incus query "/1.0/network-acls/$acl" | jq -cS "$normalize")" != "$(jq -c
   incus query -X PUT "/1.0/network-acls/$acl" --data "$rules" >/dev/null
 fi
 
-isolation=$(incus query "/1.0/profiles/default?project=rooms" | jq -c '.devices.eth0 | [."security.acls", ."security.acls.default.ingress.action", ."security.acls.default.egress.action"]' 2>/dev/null || true)
+isolation=$(incus query "/1.0/profiles/default?project=spaces" | jq -c '.devices.eth0 | [."security.acls", ."security.acls.default.ingress.action", ."security.acls.default.egress.action"]' 2>/dev/null || true)
 if [ "$isolation" != "[\"$acl\",\"drop\",\"allow\"]" ]; then
-  incus profile device set default eth0 --project rooms \
+  incus profile device set default eth0 --project spaces \
     security.acls="$acl" security.acls.default.ingress.action=drop security.acls.default.egress.action=allow
 fi
 
@@ -61,7 +61,7 @@ incus exec edge -n -T -- systemctl is-active -q caddy 2>/dev/null || exit 0
 
 caddyfile=$(jq -r --arg global "$CADDY_GLOBAL" --arg sablier "http://$CONTROL_ADDRESS:$SABLIER_PORT" '
   def sleep_block: if .sleep then
-      "\tsablier \($sablier) {\n\t\tnames room-\(.name).service\n\t\tsession_duration \(.after)\n"
+      "\tsablier \($sablier) {\n\t\tnames space-\(.name).service\n\t\tsession_duration \(.after)\n"
       + (if .wait == "hold" then "\t\tblocking {\n\t\t\ttimeout 5m\n\t\t}\n" else "\t\tdynamic {\n\t\t\tdisplay_name \(.name)\n\t\t\trefresh_frequency 2s\n\t\t}\n" end)
       + "\t}\n"
     else "" end;

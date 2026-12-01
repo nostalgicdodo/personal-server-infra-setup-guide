@@ -101,24 +101,24 @@ in
         assert abs(small - mem_total / 4) <= mem_total * 0.01, f"zram {small}, RAM {mem_total}"
         assert abs(large - ${toString ramMiB} * 1024 * 1024) <= 64 * 1024, f"swap file {large}"
 
-    def room_state():
-        rooms = json.loads(host.succeed("incus list --all-projects --format json"))
+    def space_state():
+        spaces = json.loads(host.succeed("incus list --all-projects --format json"))
         trust = json.loads(host.succeed("incus config trust list --format json"))
         images = json.loads(host.succeed("incus image list --format json"))
         return (
-            sorted((r["project"], r["name"], r["status"], json.dumps(r["config"].get("limits.cpu"))) for r in rooms),
+            sorted((r["project"], r["name"], r["status"], json.dumps(r["config"].get("limits.cpu"))) for r in spaces),
             sorted((t["name"], t["restricted"], tuple(t["projects"] or [])) for t in trust),
             len(images),
         )
 
-    def room_config(name):
-        return json.loads(host.succeed(f"incus query /1.0/instances/{name}?project=rooms"))
+    def space_config(name):
+        return json.loads(host.succeed(f"incus query /1.0/instances/{name}?project=spaces"))
 
-    def room(command):
-        return host.succeed(f"incus exec control -n -T -- room {command}")
+    def space(command):
+        return host.succeed(f"incus exec control -n -T -- space {command}")
 
-    def in_room(name, command):
-        status, output = host.execute(f"timeout -s KILL 60 incus exec {name} --project rooms -n -T -- sh -c '{command}' 2>&1")
+    def in_space(name, command):
+        status, output = host.execute(f"timeout -s KILL 60 incus exec {name} --project spaces -n -T -- sh -c '{command}' 2>&1")
         if status != 0:
             raise Exception(f"{command} in {name} failed with {status}: {output}")
         return output
@@ -126,20 +126,20 @@ in
     with subtest("bootstrap is idempotent"):
         host.wait_for_unit("incus-preseed.service")
         host.succeed("server-bootstrap")
-        for name in ["control", "scratchpad", "edge"]:
+        for name in ["control", "personal", "edge"]:
             host.fail(f"incus exec {name} -n -T -- systemctl is-failed -q systemd-networkd-wait-online.service")
-        first = room_state()
+        first = space_state()
         host.succeed("server-bootstrap")
-        assert room_state() == first, f"{first}\n!=\n{room_state()}"
+        assert space_state() == first, f"{first}\n!=\n{space_state()}"
 
-    with subtest("the Control Room has OpenCode on localhost only, Claude Code, and a deploy key that stays inside"):
+    with subtest("the Control Space has OpenCode on localhost only, Claude Code, and a deploy key that stays inside"):
         out = host.succeed("server-bootstrap 2>&1")
         public = host.succeed("incus exec control -n -T -- cat /root/.ssh/deploy_key.pub").strip()
         assert public.startswith("ssh-ed25519 ") and public in out, out
         assert "PRIVATE KEY" not in out, out
         assert host.succeed("incus exec control -n -T -- stat -c %a /root/.ssh/deploy_key").strip() == "600"
         assert host.succeed("incus exec control -n -T -- ssh -G github.com").count("deploy_key") >= 1
-        print(host.succeed("incus exec control -n -T -- opencode --version"))
+        assert "2.2.3" in host.succeed("incus exec control -n -T -- opencode --version")
         print(host.succeed("incus exec control -n -T -- claude --version"))
         host.fail("incus exec control -n -T -- test -e /root/.claude/.credentials.json")
         host.fail("incus exec control -n -T -- test -e /root/.local/share/opencode/auth.json")
@@ -161,56 +161,56 @@ in
 
     with subtest("create applies CPU, RAM and process caps and a disk quota"):
         host.succeed(
-            "printf '\\n' | incus exec control -- room create web1"
+            "printf '\\n' | incus exec control -- space create web1"
             " --cpu 1 --memory 512MiB --processes 300 --disk 2GiB --app-port 8080"
         )
-        web1 = room_config("web1")
+        web1 = space_config("web1")
         config = web1["config"]
         assert config["limits.cpu"] == "1", config
         assert config["limits.memory"] == "512MiB", config
         assert config["limits.processes"] == "300", config
         assert web1["expanded_devices"]["root"]["size"] == "2GiB", web1["expanded_devices"]
-        host.wait_until_succeeds("timeout -s KILL 20 incus exec web1 --project rooms -n -T -- true", timeout=180)
-        cpus = in_room("web1", "nproc")
+        host.wait_until_succeeds("timeout -s KILL 20 incus exec web1 --project spaces -n -T -- true", timeout=180)
+        cpus = in_space("web1", "nproc")
         assert cpus.strip() == "1", cpus
 
     with subtest("create always asks for a backup policy and stores the answer"):
-        refused = host.fail("incus exec control -- room create web2 < /dev/null 2>&1")
+        refused = host.fail("incus exec control -- space create web2 < /dev/null 2>&1")
         assert "Backup policy for web2" in refused, refused
-        host.fail("incus info web2 --project rooms")
-        host.succeed("echo none | incus exec control -- room create web2 --memory 512MiB --disk 2GiB")
-        assert room_config("web1")["config"]["user.room.backup.nightly-keep-days"] == "7"
-        assert room_config("web1")["config"]["user.room.backup.before-change"] == "yes"
-        assert room_config("web1")["config"]["user.room.backup.provider"] == "yes"
-        assert room_config("web2")["config"]["user.room.backup.nightly-keep-days"] == "0"
-        assert room_config("web2")["config"]["user.room.backup.before-change"] == "no"
+        host.fail("incus info web2 --project spaces")
+        host.succeed("echo none | incus exec control -- space create web2 --memory 512MiB --disk 2GiB")
+        assert space_config("web1")["config"]["user.space.backup.nightly-keep-days"] == "7"
+        assert space_config("web1")["config"]["user.space.backup.before-change"] == "yes"
+        assert space_config("web1")["config"]["user.space.backup.provider"] == "yes"
+        assert space_config("web2")["config"]["user.space.backup.nightly-keep-days"] == "0"
+        assert space_config("web2")["config"]["user.space.backup.before-change"] == "no"
 
     with subtest("list shows state, caps, sleep policy and backup policy"):
-        host.wait_until_succeeds("test $(incus list --project rooms -c 4 --format csv | grep -c 10.150.0.) -ge 2", timeout=180)
-        listing = room("list")
+        host.wait_until_succeeds("test $(incus list --project spaces -c 4 --format csv | grep -c 10.150.0.) -ge 2", timeout=180)
+        listing = space("list")
         rows = {line.split()[0]: line.split() for line in listing.splitlines()[1:]}
         assert rows["web1"][:8] == ["web1", "Running", "1", "512MiB", "300", "2GiB", "on", "before-change,nightly:7d,provider"], listing
         assert re.fullmatch(r"10\.150\.0\.\d+", rows["web1"][8]), listing
         assert rows["web2"][7] == "none", listing
 
     with subtest("stop keeps data and frees CPU and RAM; start brings it back"):
-        in_room("web1", "echo kept > /root/marker")
-        room("stop web1")
-        state = json.loads(host.succeed("incus query /1.0/instances/web1/state?project=rooms"))
+        in_space("web1", "echo kept > /root/marker")
+        space("stop web1")
+        state = json.loads(host.succeed("incus query /1.0/instances/web1/state?project=spaces"))
         assert state["status"] == "Stopped" and state["pid"] == 0 and state["processes"] in (0, -1), state
-        room("start web1")
-        host.wait_until_succeeds("timeout -s KILL 20 incus exec web1 --project rooms -n -T -- true", timeout=180)
-        assert in_room("web1", "cat /root/marker").strip() == "kept"
+        space("start web1")
+        host.wait_until_succeeds("timeout -s KILL 20 incus exec web1 --project spaces -n -T -- true", timeout=180)
+        assert in_space("web1", "cat /root/marker").strip() == "kept"
 
-    with subtest("Owner moves a file to and from a room over SFTP through a port forward via the Host"):
-        host.wait_until_succeeds("incus list web1 --project rooms -c 4 --format csv | grep -q 10.150.0.", timeout=120)
-        web1_ip = next(line.split()[8] for line in room("list").splitlines() if line.startswith("web1 "))
+    with subtest("Owner moves a file to and from a space over SFTP through a port forward via the Host"):
+        host.wait_until_succeeds("incus list web1 --project spaces -c 4 --format csv | grep -q 10.150.0.", timeout=120)
+        web1_ip = next(line.split()[8] for line in space("list").splitlines() if line.startswith("web1 "))
         client.succeed(f"ssh -n -f -N -o ExitOnForwardFailure=yes -o BatchMode=yes {ssh_opts} -i /root/id -L 2222:{web1_ip}:22 owner@host >/dev/null 2>&1")
         client.succeed("echo round-trip > /tmp/up.txt")
         client.succeed("printf 'put /tmp/up.txt /root/up.txt\\nget /root/up.txt /tmp/down.txt\\n' > /tmp/sftp-batch")
         client.wait_until_succeeds(f"sftp {ssh_opts} -i /root/id -P 2222 -b /tmp/sftp-batch root@localhost", timeout=120)
         assert client.succeed("cat /tmp/down.txt").strip() == "round-trip"
-        assert in_room("web1", "cat /root/up.txt").strip() == "round-trip"
+        assert in_space("web1", "cat /root/up.txt").strip() == "round-trip"
 
     with subtest("the documented port forward opens the OpenCode web UI on the Owner's desktop"):
         control_ip = host.succeed("incus list control -c 4 --format csv").split()[0]
@@ -220,7 +220,7 @@ in
         client.wait_until_succeeds(f"curl -sf -m 10 -o /dev/null -u opencode:{password} http://127.0.0.1:4096/global/health", timeout=60)
         assert client.succeed("curl -s -m 10 -o /dev/null -w '%{http_code}' http://127.0.0.1:4096/global/config").strip() == "401"
 
-    with subtest("no room's SSH port is reachable from outside the Host"):
+    with subtest("no space's SSH port is reachable from outside the Host"):
         client.succeed("ip route replace 10.150.0.0/24 via $(getent ahostsv4 host | head -1 | cut -d' ' -f1)")
         client.fail(f"timeout 10 bash -c '</dev/tcp/{web1_ip}/22'")
         client.succeed("ip route del 10.150.0.0/24")
@@ -229,13 +229,13 @@ in
     preview = "demo-1--shop.previews.test.invalid"
     curl = f"curl -sk -m 10 --resolve {preview}:443:{host_ip}"
 
-    with subtest("Host ports 80 and 443 reach the Edge Room, with no proxy on the Host"):
+    with subtest("Host ports 80 and 443 reach the Edge Space, with no proxy on the Host"):
         host.succeed("systemctl stop listen-80 listen-443")
         host.fail("ss -Hltn '( sport = :80 or sport = :443 )' | grep -q .")
 
-    with subtest("a Preview serves the room's app only with the right password"):
-        in_room("web1", "mkdir -p /srv && echo preview-page > /srv/index.html && systemd-run --unit app python3 -m http.server 8080 --directory /srv")
-        added = room("preview add web1 demo-1 shop --password s3cret")
+    with subtest("a Preview serves the space's app only with the right password"):
+        in_space("web1", "mkdir -p /srv && echo preview-page > /srv/index.html && systemd-run --unit app python3 -m http.server 8080 --directory /srv")
+        added = space("preview add web1 demo-1 shop --password s3cret")
         assert f"https://{preview}" in added, added
         client.wait_until_succeeds(f"{curl} -o /dev/null -w '%{{http_code}}' https://{preview}/ | grep -qx 401", timeout=180)
         redirect = client.succeed(f"curl -s -m 10 -o /dev/null -w '%{{http_code}} %{{redirect_url}}' --resolve {preview}:80:{host_ip} http://{preview}/")
@@ -247,11 +247,11 @@ in
 
     with subtest("invalid Preview address labels are refused"):
         for name, project in (("ab", "shop"), ("demo-1", "shop-1"), ("demo_1", "shop"), ("a" * 60, "shop"), ("ab-", "shop"), ("a--b", "shop")):
-            host.fail(f"incus exec control -n -T -- room preview add web1 {name} {project} --password x")
+            host.fail(f"incus exec control -n -T -- space preview add web1 {name} {project} --password x")
 
     with subtest("a Staging Site serves the app at its own address and at the client's domain"):
         staging = "acme-1--site.stagings.test.invalid"
-        added = room("staging add web1 acme-1 site --password st4ge --domain www.client.test")
+        added = space("staging add web1 acme-1 site --password st4ge --domain www.client.test")
         assert f"https://{staging}" in added and "*.stagings.test.invalid" in added, added
         assert f"www.client.test CNAME {staging}" in added, added
         for address in (staging, "www.client.test"):
@@ -259,62 +259,62 @@ in
             client.wait_until_succeeds(f"{site} -o /dev/null -w '%{{http_code}}' | grep -qx 401", timeout=180)
             client.wait_until_succeeds(f"{site} -u staging:st4ge | grep -q preview-page", timeout=60)
         for name, project in (("ab", "site"), ("acme_1", "site"), ("acme-1", "si-te")):
-            host.fail(f"incus exec control -n -T -- room staging add web1 {name} {project} --password x")
-        host.fail("incus exec control -n -T -- room staging add web1 acme-2 site --password x --domain 'bad domain'")
-        room("staging remove web1 acme-1 site")
+            host.fail(f"incus exec control -n -T -- space staging add web1 {name} {project} --password x")
+        host.fail("incus exec control -n -T -- space staging add web1 acme-2 site --password x --domain 'bad domain'")
+        space("staging remove web1 acme-1 site")
         client.wait_until_fails(f"curl -sk -m 10 --resolve www.client.test:443:{host_ip} https://www.client.test/", timeout=120)
 
-    with subtest("rooms cannot reach each other; the Edge Room reaches only the declared app port"):
+    with subtest("spaces cannot reach each other; the Edge Space reaches only the declared app port"):
         host.wait_until_succeeds(f"incus exec edge -n -T -- curl -s -m 5 http://{web1_ip}:8080/ | grep -q preview-page", timeout=60)
-        host.fail(f"timeout -s KILL 30 incus exec web2 --project rooms -n -T -- curl -s -m 5 http://{web1_ip}:8080/")
-        host.fail(f"timeout -s KILL 30 incus exec web2 --project rooms -n -T -- bash -c '</dev/tcp/{web1_ip}/22'")
+        host.fail(f"timeout -s KILL 30 incus exec web2 --project spaces -n -T -- curl -s -m 5 http://{web1_ip}:8080/")
+        host.fail(f"timeout -s KILL 30 incus exec web2 --project spaces -n -T -- bash -c '</dev/tcp/{web1_ip}/22'")
         host.fail(f"incus exec edge -n -T -- timeout 5 bash -c '</dev/tcp/{web1_ip}/22'")
         control_ip = host.succeed("incus list control -c 4 --format csv").split()[0]
-        host.fail(f"timeout -s KILL 30 incus exec web2 --project rooms -n -T -- bash -c 'timeout 5 bash -c \"</dev/tcp/{control_ip}/22\"'")
+        host.fail(f"timeout -s KILL 30 incus exec web2 --project spaces -n -T -- bash -c 'timeout 5 bash -c \"</dev/tcp/{control_ip}/22\"'")
 
     with subtest("removing a Preview removes its route and network rule"):
-        room("preview remove web1 demo-1 shop")
+        space("preview remove web1 demo-1 shop")
         client.wait_until_fails(f"{curl} https://{preview}/", timeout=120)
-        host.wait_until_succeeds(f"! incus query /1.0/network-acls/room-isolation | grep -qF '\"{web1_ip}\"'", timeout=60)
-        room("preview add web1 demo-2 shop --password s3cret")
-        host.wait_until_succeeds(f"incus query /1.0/network-acls/room-isolation | grep -qF '\"{web1_ip}\"'", timeout=60)
+        host.wait_until_succeeds(f"! incus query /1.0/network-acls/space-isolation | grep -qF '\"{web1_ip}\"'", timeout=60)
+        space("preview add web1 demo-2 shop --password s3cret")
+        host.wait_until_succeeds(f"incus query /1.0/network-acls/space-isolation | grep -qF '\"{web1_ip}\"'", timeout=60)
 
     def diagnose(name):
         print(host.execute(
-            f"incus exec control -n -T -- sh -c 'systemctl status room-{name}; journalctl -u sablier -u room-{name} -n 60 --no-pager' 2>&1;"
-            " incus list --project rooms; incus file pull edge/etc/caddy/Caddyfile -;"
-            f" incus info {name} --project rooms --show-log 2>&1 | tail -40"
+            f"incus exec control -n -T -- sh -c 'systemctl status space-{name}; journalctl -u sablier -u space-{name} -n 60 --no-pager' 2>&1;"
+            " incus list --project spaces; incus file pull edge/etc/caddy/Caddyfile -;"
+            f" incus info {name} --project spaces --show-log 2>&1 | tail -40"
         )[1])
 
     def unit_state(name):
-        return host.succeed(f"incus exec control -n -T -- systemctl is-active room-{name}.service || true").strip()
+        return host.succeed(f"incus exec control -n -T -- systemctl is-active space-{name}.service || true").strip()
 
     def nap_status():
-        return host.succeed("incus list nap --project rooms -c s --format csv").strip()
+        return host.succeed("incus list nap --project spaces -c s --format csv").strip()
 
     nap = "sleepy--shop.previews.test.invalid"
     nap_curl = f"curl -sk -m 20 --resolve {nap}:443:{host_ip}"
 
-    with subtest("Auto-Sleep is on by default and never applies to the Control, Scratchpad or Edge Rooms"):
-        for name in ("control", "scratchpad", "edge"):
+    with subtest("Auto-Sleep is on by default and never applies to the Control, Personal or Edge Spaces"):
+        for name in ("control", "personal", "edge"):
             config = json.loads(host.succeed(f"incus query /1.0/instances/{name}"))["config"]
-            assert config["user.room.sleep"] == "off", (name, config)
-        units = host.succeed("incus exec control -n -T -- systemctl list-unit-files 'room-*.service' --no-legend")
-        assert sorted(u for u in units.split() if u.startswith("room-")) == ["room-web1.service", "room-web2.service"], units
-        assert room_config("web2")["config"]["user.room.sleep"] == "on"
+            assert config["user.space.sleep"] == "off", (name, config)
+        units = host.succeed("incus exec control -n -T -- systemctl list-unit-files 'space-*.service' --no-legend")
+        assert sorted(u for u in units.split() if u.startswith("space-")) == ["space-web1.service", "space-web2.service"], units
+        assert space_config("web2")["config"]["user.space.sleep"] == "on"
 
-    with subtest("an idle room stops after its timeout and a browser request shows the starting page, then the app"):
+    with subtest("an idle space stops after its timeout and a browser request shows the starting page, then the app"):
         host.succeed(
-            "printf '\\n' | incus exec control -- room create nap"
+            "printf '\\n' | incus exec control -- space create nap"
             " --memory 512MiB --disk 2GiB --app-port 8080 --sleep-after 20m"
         )
-        host.wait_until_succeeds("timeout -s KILL 20 incus exec nap --project rooms -n -T -- true", timeout=180)
+        host.wait_until_succeeds("timeout -s KILL 20 incus exec nap --project spaces -n -T -- true", timeout=180)
         try:
-            host.wait_until_succeeds("incus list nap --project rooms -c 4 --format csv | grep -q 10.150.0.", timeout=90)
+            host.wait_until_succeeds("incus list nap --project spaces -c 4 --format csv | grep -q 10.150.0.", timeout=90)
         except Exception:
             diagnose("nap")
             raise
-        in_room(
+        in_space(
             "nap",
             "mkdir -p /srv && echo nap-page > /srv/index.html"
             " && printf \"[Service]\\nExecStartPre=/bin/sleep 20\\nExecStart=python3 -m http.server 8080 --directory /srv\\n"
@@ -322,23 +322,23 @@ in
             " && systemctl daemon-reload && systemctl enable --no-block --now app",
         )
         host.wait_until_succeeds(
-            "timeout -s KILL 20 incus exec nap --project rooms -n -T -- python3 -c"
+            "timeout -s KILL 20 incus exec nap --project spaces -n -T -- python3 -c"
             " \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/')\"",
             timeout=120,
         )
-        room("preview add nap sleepy shop --password zz")
+        space("preview add nap sleepy shop --password zz")
         try:
             client.wait_until_succeeds(f"{nap_curl} -u preview:zz https://{nap}/ | grep -q nap-page", timeout=180)
         except Exception:
             diagnose("nap")
             raise
         assert unit_state("nap") == "active", unit_state("nap")
-        room("set nap --sleep-after 45s")
+        space("set nap --sleep-after 45s")
         host.wait_until_succeeds("incus file pull edge/etc/caddy/Caddyfile - | grep -q 'session_duration 45s'", timeout=60)
         client.succeed(f"{nap_curl} -u preview:zz https://{nap}/ | grep -q nap-page")
         try:
-            host.wait_until_succeeds("incus list nap --project rooms -c s --format csv | grep -qx STOPPED", timeout=240)
-            host.wait_until_succeeds('test "$(incus exec control -n -T -- systemctl is-active room-nap.service || true)" = inactive', timeout=60)
+            host.wait_until_succeeds("incus list nap --project spaces -c s --format csv | grep -qx STOPPED", timeout=240)
+            host.wait_until_succeeds('test "$(incus exec control -n -T -- systemctl is-active space-nap.service || true)" = inactive', timeout=60)
         except Exception:
             diagnose("nap")
             raise
@@ -362,94 +362,94 @@ in
         assert "nap-page" in page, codes
         assert "502" not in codes, codes
 
-    with subtest("a room stopped by hand is reported as stopped, and a held request wakes it once the app is ready"):
-        room("set nap --sleep-wait hold --sleep-after 10m")
+    with subtest("a space stopped by hand is reported as stopped, and a held request wakes it once the app is ready"):
+        space("set nap --sleep-wait hold --sleep-after 10m")
         host.wait_until_succeeds("incus file pull edge/etc/caddy/Caddyfile - | grep -q blocking", timeout=60)
         host.wait_until_succeeds("incus exec edge -n -T -- systemctl is-active -q caddy", timeout=30)
-        host.succeed("incus stop nap --project rooms")
-        host.wait_until_succeeds('test "$(incus exec control -n -T -- systemctl is-active room-nap.service || true)" = inactive', timeout=60)
-        host.wait_until_succeeds("incus exec control -n -T -- systemctl list-units --all --no-legend room-nap.service | grep -q inactive", timeout=10)
+        host.succeed("incus stop nap --project spaces")
+        host.wait_until_succeeds('test "$(incus exec control -n -T -- systemctl is-active space-nap.service || true)" = inactive', timeout=60)
+        host.wait_until_succeeds("incus exec control -n -T -- systemctl list-units --all --no-legend space-nap.service | grep -q inactive", timeout=10)
         time.sleep(12)
         held = client.succeed(f"curl -sk -i -m 150 --resolve {nap}:443:{host_ip} -u preview:zz https://{nap}/")
         if "nap-page" not in held:
             print(held)
-            print(host.execute("incus exec control -n -T -- journalctl -u room-nap -n 40 --no-pager -o short-precise 2>&1; incus exec edge -n -T -- journalctl -u caddy -n 30 --no-pager 2>&1")[1])
+            print(host.execute("incus exec control -n -T -- journalctl -u space-nap -n 40 --no-pager -o short-precise 2>&1; incus exec edge -n -T -- journalctl -u caddy -n 30 --no-pager 2>&1")[1])
             diagnose("nap")
         assert "nap-page" in held, held
         assert nap_status() == "RUNNING", nap_status()
 
-    with subtest("the Edge Room reaches only Sablier's port in the Control Room"):
+    with subtest("the Edge Space reaches only Sablier's port in the Control Space"):
         control_ip = host.succeed("incus list control -c 4 --format csv").split()[0]
         host.succeed(f"incus exec edge -n -T -- curl -s -m 5 -o /dev/null http://{control_ip}:10000/")
         host.fail(f"incus exec edge -n -T -- timeout 5 bash -c '</dev/tcp/{control_ip}/22'")
-        host.fail(f"timeout -s KILL 30 incus exec web2 --project rooms -n -T -- curl -s -m 5 -o /dev/null http://{control_ip}:10000/")
+        host.fail(f"timeout -s KILL 30 incus exec web2 --project spaces -n -T -- curl -s -m 5 -o /dev/null http://{control_ip}:10000/")
 
-    with subtest("delete removes the room's sleep unit"):
-        room("delete nap")
-        host.fail("incus exec control -n -T -- test -e /etc/systemd/system/room-nap.service")
-        host.fail("incus exec control -n -T -- test -e /etc/systemd/system/sablier.service.d/room-nap.service.conf")
+    with subtest("delete removes the space's sleep unit"):
+        space("delete nap")
+        host.fail("incus exec control -n -T -- test -e /etc/systemd/system/space-nap.service")
+        host.fail("incus exec control -n -T -- test -e /etc/systemd/system/sablier.service.d/space-nap.service.conf")
         assert unit_state("nap") == "inactive", unit_state("nap")
 
-    with subtest("Control Room cannot change the Host, the Control Room or the Scratchpad Room"):
+    with subtest("Control Space cannot change the Host, the Control Space or the Personal Space"):
         host.fail("incus exec control -n -T -- incus config set core.https_address :9999")
         host.fail("incus exec control -n -T -- incus launch ubuntu/26.04 priv -c security.privileged=true")
         host.fail("incus exec control -n -T -- incus config device add web2 hostroot disk source=/ path=/mnt/host")
         _, hidden = host.execute("incus exec control -n -T -- incus list --project default --format csv -c n 2>&1")
-        assert "control" not in hidden.split() and "scratchpad" not in hidden.split(), hidden
+        assert "control" not in hidden.split() and "personal" not in hidden.split(), hidden
         host.fail("incus exec control -n -T -- incus delete --force control")
-        host.fail("incus exec control -n -T -- incus delete --force --project default scratchpad")
+        host.fail("incus exec control -n -T -- incus delete --force --project default personal")
         host.fail("incus exec control -n -T -- incus delete --force --project default edge")
-        host.succeed("incus info control && incus info scratchpad")
+        host.succeed("incus info control && incus info personal")
 
     def snapshots(name):
-        return [s["name"] for s in json.loads(host.succeed(f"incus query '/1.0/instances/{name}/snapshots?recursion=1&project=rooms'"))]
+        return [s["name"] for s in json.loads(host.succeed(f"incus query '/1.0/instances/{name}/snapshots?recursion=1&project=spaces'"))]
 
     with subtest("the default policy takes nightly snapshots that expire"):
-        config = room_config("web1")["config"]
+        config = space_config("web1")["config"]
         assert config["snapshots.schedule"] == "@daily" and config["snapshots.expiry"] == "7d", config
-        host.succeed("incus config set web1 snapshots.schedule='* * * * *' snapshots.expiry=1M --project rooms")
-        host.wait_until_succeeds("incus query '/1.0/instances/web1/snapshots?project=rooms' | grep -q nightly-", timeout=180)
+        host.succeed("incus config set web1 snapshots.schedule='* * * * *' snapshots.expiry=1M --project spaces")
+        host.wait_until_succeeds("incus query '/1.0/instances/web1/snapshots?project=spaces' | grep -q nightly-", timeout=180)
         first = next(n for n in snapshots("web1") if n.startswith("nightly-"))
-        host.wait_until_succeeds(f"! incus query '/1.0/instances/web1/snapshots?project=rooms' | grep -qF '/{first}?'", timeout=420)
-        host.succeed("incus config set web1 snapshots.schedule=@daily snapshots.expiry=7d --project rooms")
+        host.wait_until_succeeds(f"! incus query '/1.0/instances/web1/snapshots?project=spaces' | grep -qF '/{first}?'", timeout=420)
+        host.succeed("incus config set web1 snapshots.schedule=@daily snapshots.expiry=7d --project spaces")
 
-    with subtest("the room command snapshots before it changes a room whose policy asks for it"):
+    with subtest("the space command snapshots before it changes a space whose policy asks for it"):
         before = set(snapshots("web1"))
-        room("set web1 --processes 400 --disk 3GiB")
+        space("set web1 --processes 400 --disk 3GiB")
         taken = set(snapshots("web1")) - before
         assert len(taken) == 1 and next(iter(taken)).startswith("before-set-"), taken
-        web1 = room_config("web1")
+        web1 = space_config("web1")
         assert web1["config"]["limits.processes"] == "400", web1["config"]
         assert web1["expanded_devices"]["root"]["size"] == "3GiB", web1["expanded_devices"]
 
-    with subtest("a room created with no snapshots gets none"):
-        assert "snapshots.schedule" not in room_config("web2")["config"], room_config("web2")["config"]
-        room("set web2 --processes 400")
+    with subtest("a space created with no snapshots gets none"):
+        assert "snapshots.schedule" not in space_config("web2")["config"], space_config("web2")["config"]
+        space("set web2 --processes 400")
         assert snapshots("web2") == [], snapshots("web2")
 
-    with subtest("delete leaves no room, snapshot or storage volume behind"):
-        host.succeed("incus snapshot create web1 s0 --project rooms")
-        room("delete web1")
-        names = [i["name"] for i in json.loads(host.succeed("incus list --project rooms --format json"))]
+    with subtest("delete leaves no space, snapshot or storage volume behind"):
+        host.succeed("incus snapshot create web1 s0 --project spaces")
+        space("delete web1")
+        names = [i["name"] for i in json.loads(host.succeed("incus list --project spaces --format json"))]
         assert "web1" not in names, names
-        volumes = json.loads(host.succeed("incus storage volume list default --project rooms --format json"))
+        volumes = json.loads(host.succeed("incus storage volume list default --project spaces --format json"))
         assert not [v for v in volumes if v["name"].split("/")[0] == "web1"], volumes
-        host.fail("test -e /var/lib/incus/storage-pools/default/containers-snapshots/rooms_web1")
-        host.wait_until_succeeds(f"! incus query /1.0/network-acls/room-isolation | grep -qF '\"{web1_ip}\"'", timeout=60)
+        host.fail("test -e /var/lib/incus/storage-pools/default/containers-snapshots/spaces_web1")
+        host.wait_until_succeeds(f"! incus query /1.0/network-acls/space-isolation | grep -qF '\"{web1_ip}\"'", timeout=60)
         client.wait_until_fails(f"curl -sk -m 10 --resolve demo-2--shop.previews.test.invalid:443:{host_ip} https://demo-2--shop.previews.test.invalid/", timeout=120)
 
-    with subtest("a room created after a delete gets an address"):
-        host.succeed("printf 'none\\n' | incus exec control -- room create late --memory 512MiB --disk 2GiB --no-sleep")
-        status, _ = host.execute("timeout 120 sh -c 'until incus list late --project rooms -c 4 --format csv | grep -q 10.150.0.; do sleep 2; done'")
+    with subtest("a space created after a delete gets an address"):
+        host.succeed("printf 'none\\n' | incus exec control -- space create late --memory 512MiB --disk 2GiB --no-sleep")
+        status, _ = host.execute("timeout 120 sh -c 'until incus list late --project spaces -c 4 --format csv | grep -q 10.150.0.; do sleep 2; done'")
         if status != 0:
             diagnose("late")
-        room("delete late")
+        space("delete late")
 
-    with subtest("Scratchpad Room is always on and has no Incus powers"):
-        scratchpad = json.loads(host.succeed("incus query /1.0/instances/scratchpad"))
-        assert scratchpad["config"]["boot.autostart"] == "true" and scratchpad["status"] == "Running", scratchpad
+    with subtest("Personal Space is always on and has no Incus powers"):
+        personal = json.loads(host.succeed("incus query /1.0/instances/personal"))
+        assert personal["config"]["boot.autostart"] == "true" and personal["status"] == "Running", personal
         code = host.succeed(
-            "incus exec scratchpad -n -T -- curl -sk -o /dev/null -w '%{http_code}' https://10.150.0.1:8443/1.0/instances"
+            "incus exec personal -n -T -- curl -sk -o /dev/null -w '%{http_code}' https://10.150.0.1:8443/1.0/instances"
         )
         assert code == "403", code
   '';

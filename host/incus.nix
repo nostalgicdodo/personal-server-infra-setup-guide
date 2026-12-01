@@ -28,14 +28,24 @@ let
       tar -xzf ${tarball} -O ${path} > $out
       chmod 0755 $out
     '';
-  opencode = npmBinary "opencode-linux-x64" "1.19.6" "sha256-N497qCfGPmE5DjW5smM2xWsgK/5xpTHNELSI2ncTIf8=" "package/bin/opencode";
+  opencode =
+    let
+      tarball = pkgs.fetchurl {
+        url = "https://github.com/anomalyco/opencode/releases/download/v2.2.3/opencode-linux-x64.tar.gz";
+        hash = "sha256-7zrur1UisQ1po9p7vW5tjSWfhFgz2WuDEHZ9NAexijU=";
+      };
+    in
+    pkgs.runCommand "opencode-2.2.3" { } ''
+      tar -xzf ${tarball} -O opencode > $out
+      chmod 0755 $out
+    '';
   claudeCode = npmBinary "@anthropic-ai/claude-code-linux-x64" "2.1.332" "sha256-HIny8eC+6TdCz/jekYH8B8cCzgZR8Ukrs7l0h9OoSvE=" "package/claude";
-  roomImage = {
+  spaceImage = {
     alias = "ubuntu/26.04";
     metadata = pkgs.runCommand "ubuntu-26.04-incus-metadata.tar.xz" { } ''
       mkdir -p templates
-      cp ${./room-image/metadata.yaml} metadata.yaml
-      cp ${./room-image}/*.tpl templates/
+      cp ${./space-image/metadata.yaml} metadata.yaml
+      cp ${./space-image}/*.tpl templates/
       tar --sort=name --owner=0 --group=0 --mtime=@0 -cJf $out metadata.yaml templates
     '';
     rootfs = pkgs.fetchurl {
@@ -52,11 +62,11 @@ let
       pkgs.openssl
     ];
     runtimeEnv = {
-      ROOM_IMAGE_ALIAS = roomImage.alias;
-      ROOM_IMAGE_METADATA = roomImage.metadata;
-      ROOM_IMAGE_ROOTFS = roomImage.rootfs;
+      SPACE_IMAGE_ALIAS = spaceImage.alias;
+      SPACE_IMAGE_METADATA = spaceImage.metadata;
+      SPACE_IMAGE_ROOTFS = spaceImage.rootfs;
       INCUS_CLIENT = "${pkgs.incus.client}/bin/incus";
-      ROOM_COMMAND = "${../control-room/room}";
+      SPACE_COMMAND = "${../control-space/space}";
       INCUS_LISTEN = "${bridgeAddress}:8443";
       CADDY = "${caddy}/bin/caddy";
       CADDY_UNIT = "${./edge/caddy.service}";
@@ -105,7 +115,7 @@ in
     type = lib.types.ints.positive;
     default = cfg.diskGiB * 3 / 4;
     defaultText = lib.literalExpression "config.server.diskGiB * 3 / 4";
-    description = "Size of the Incus btrfs storage pool file that holds all Server Room data.";
+    description = "Size of the Incus btrfs storage pool file that holds all Virtual Space data.";
   };
 
   config = {
@@ -121,7 +131,7 @@ in
               "ipv4.nat" = "true";
               "ipv4.dhcp.ranges" = "10.150.0.10-10.150.0.99";
               "ipv6.address" = "none";
-              "security.acls" = "room-isolation";
+              "security.acls" = "space-isolation";
               "security.acls.default.ingress.action" = "drop";
               "security.acls.default.egress.action" = "allow";
             };
@@ -142,7 +152,7 @@ in
               name = "eth0";
               network = "incusbr0";
               type = "nic";
-              "security.acls" = "room-isolation";
+              "security.acls" = "space-isolation";
               "security.acls.default.ingress.action" = "drop";
               "security.acls.default.egress.action" = "allow";
             };
@@ -152,11 +162,11 @@ in
               type = "disk";
             };
           };
-        }) [ "default" "rooms" ];
+        }) [ "default" "spaces" ];
         projects = [
           {
-            name = "rooms";
-            description = "App Server Rooms, managed from the Control Room";
+            name = "spaces";
+            description = "App Virtual Spaces, managed from the Control Space";
             config = {
               "features.images" = "false";
               "features.profiles" = "true";
@@ -181,7 +191,7 @@ in
       ip daddr ${edgeAddress} tcp dport { 80, 443 } ct status dnat accept
     '';
 
-    networking.nftables.tables.room-dhcp = {
+    networking.nftables.tables.space-dhcp = {
       family = "bridge";
       content = ''
         chain prerouting {
@@ -207,14 +217,14 @@ in
       edgeSync
     ];
 
-    systemd.services.room-isolation-acl = {
-      description = "Create the room-isolation network ACL before Incus applies its preseed";
+    systemd.services.space-isolation-acl = {
+      description = "Create the space-isolation network ACL before Incus applies its preseed";
       after = [ "incus.service" ];
       requires = [ "incus.service" ];
       before = [ "incus-preseed.service" ];
       requiredBy = [ "incus-preseed.service" ];
       path = [ config.virtualisation.incus.package ];
-      script = "incus network acl show room-isolation >/dev/null 2>&1 || incus network acl create room-isolation";
+      script = "incus network acl show space-isolation >/dev/null 2>&1 || incus network acl create space-isolation";
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
@@ -222,7 +232,7 @@ in
     };
 
     systemd.services.edge-sync = {
-      description = "Render Preview routes and room network rules from Server Room metadata";
+      description = "Render Preview routes and space network rules from Virtual Space metadata";
       after = [ "incus.service" ];
       serviceConfig = {
         Type = "oneshot";

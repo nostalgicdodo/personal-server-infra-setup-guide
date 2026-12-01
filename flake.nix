@@ -1,5 +1,5 @@
 {
-  description = "Personal server template: Host Baseline on NixOS with Server Rooms on Incus";
+  description = "Personal server template: Host Baseline on NixOS with Virtual Spaces on Incus";
 
   inputs.nixpkgs.url = "https://channels.nixos.org/nixos-26.05/nixexprs.tar.xz";
 
