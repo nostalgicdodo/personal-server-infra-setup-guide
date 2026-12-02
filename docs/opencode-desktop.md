@@ -27,7 +27,7 @@ Spec #13 builds an unsigned OpenCode desktop app that runs on macOS 12 Monterey 
 
 ## Building the app
 
-Run this in the Personal Space, in a clone of this repo:
+Run this in the Personal Space, which runs Ubuntu 26.04, in a clone of this repo:
 
 ```sh
 desktop-app/build --arch arm64          # Apple Silicon
@@ -38,7 +38,7 @@ desktop-app/build --arch arm64 --version 2.4.3 --out ~/builds
 - `--arch` is required: `arm64` (or `apple-silicon`) or `x64` (or `intel`).
 - `--version` defaults to the OpenCode version this repo installs in the Control Space, read from `host/incus.nix`, so the app matches the Control Space's OpenCode once the Host runs this checkout.
 - The result is one unsigned archive, `~/opencode-desktop/OpenCode-<version>-macos12-<arch>.tar.gz` unless `--out` says otherwise. Copy it to the Mac over SFTP (see [sftp.md](sftp.md)).
-- It needs `git`, `curl`, `tar` and `unzip`. It downloads Bun 1.4.4 into `~/.cache/opencode-desktop/` when `bun` isn't installed, and builds in that folder, which it deletes after a successful build. A build takes about 5 minutes and 3 GB of disk. It refuses to run on the Host or in the Control Space.
+- It needs `git`, `curl`, `tar` and `unzip`. It downloads Bun 1.4.4 into `~/.cache/opencode-desktop/` when `bun` isn't installed, and builds in that folder, which it deletes after a successful build. A build takes about 5 minutes and 3 GB of disk. Where it runs is up to you, but the NixOS Host can't run the downloaded Bun as is.
 
 The build clones the OpenCode release, applies the clipboard patch when it applies and the remote-server patch unless OpenCode already reads `remote-server.json`, pins every `electron` dependency to the newest Electron 43 on npm, and installs dependencies for Linux and the target Mac. It then type-checks OpenCode's desktop code against Electron 43, packs the app with OpenCode's own build, and checks the result: `LSMinimumSystemVersion` and the Mach-O minimums of the app and its Electron framework must be 12.0 or lower, the framework must be Electron 43.x, and both binaries must be built for the chosen architecture.
 
@@ -49,6 +49,53 @@ When it fails:
 - **"Electron 43 reached its end of life"** is a warning, printed on every run from January 2027: Electron 43 gets no more security fixes, so point the app only at your own Control Space or use the web UI.
 
 The test builds the default version and a simulated release that calls an Electron 44 API. It takes about 5 minutes with a warm cache, and runs by hand, not in CI: `cd desktop-app && bun test --timeout 1800000`. Set `OPENCODE_REPO` to a local OpenCode clone to build from it instead of GitHub.
+
+## Installing on the Mac
+
+1. On the Mac, open the SSH port forward to the Personal Space, as [sftp.md](sftp.md) describes. Find the Personal Space's address with `incus exec control -- space list`.
+2. In ForkLift, connect to server `localhost`, port `2222`, user `root`, with your SSH key. Copy three files to your Mac's Downloads folder:
+   - the archive, `~/opencode-desktop/OpenCode-<version>-macos12-<arch>.tar.gz`;
+   - the install script, `desktop-app/install-mac` from the clone of this repo you built in;
+   - the connect script, `desktop-app/connect-mac` from the same clone.
+3. Quit OpenCode if it's running. In Terminal, run:
+
+   ```sh
+   bash ~/Downloads/install-mac ~/Downloads/OpenCode-2.2.3-macos12-arm64.tar.gz
+   ```
+
+4. Connect the app to the Control Space before you open it, as the next section describes. Without that, the app tries to start its own server, which needs macOS 13, and shows a startup error.
+
+The script refuses an archive that `desktop-app/build` didn't produce: the file name must be `OpenCode-<version>-macos12-<arch>.tar.gz`, it must hold only `OpenCode.app`, and the app must report that OpenCode version, bundle Electron 43, be built for that architecture and include the remote-server patch. It also refuses an Apple Silicon build on an Intel Mac. It then clears the app's extended attributes (the quarantine flag among them), signs it with an ad-hoc identity (`codesign --sign -`) and replaces `/Applications/OpenCode.app`. It replaces only an earlier macOS 12 build: if `/Applications/OpenCode.app` bundles another Electron, such as the official app, it stops and asks you to move that app yourself. It doesn't need `sudo` when your user is an administrator; otherwise it asks you to run it again with `sudo`.
+
+An ad-hoc signature is valid only on this Mac and isn't notarized. Gatekeeper doesn't stop the app, because the script cleared the quarantine flag. Copying the installed app to another Mac brings the warnings back.
+
+## Connecting to the Control Space
+
+The app drives the OpenCode server in the Control Space, which listens only on the Control Space's own localhost, port 4096. It reaches it through an SSH port forward, so OpenCode stays off the internet.
+
+1. On the Mac, open the port forward. Leave this window open while you use the app:
+
+   ```sh
+   ssh -N -J owner@your-server -L 4096:127.0.0.1:4096 root@10.150.0.3
+   ```
+
+2. Run the connect script you copied with `install-mac`, once:
+
+   ```sh
+   bash ~/Downloads/connect-mac
+   ```
+
+   It asks for the OpenCode server password. Read it on the Host with `incus exec control -- cat /etc/opencode/env`.
+
+3. Open OpenCode from Applications.
+
+`connect-mac` checks that an OpenCode server answers on `http://127.0.0.1:4096` and accepts the password, then writes `remote-server.json` (readable only by you) in `~/Library/Application Support/ai.opencode.desktop/`. With that file the app uses that server and password and starts no server of its own, so you don't enter the address in the app. Run `connect-mac` again when the password changes, and quit and reopen OpenCode afterwards. If port 4096 is taken on the Mac, forward another local port (`-L 4097:127.0.0.1:4096`) and run `bash ~/Downloads/connect-mac 4097`.
+
+Sessions you start in the app run in the Control Space, so they also show in the web UI and in `opencode` in the Control Space.
+
+### Web UI fallback
+
+If the app won't install, launch or connect, use OpenCode's web UI over the same port forward: open <http://localhost:4096> in a browser and sign in with the user `opencode` and the same password. The web UI runs in your up-to-date browser, so it's also the safer choice once Electron 43 reaches its end of life in January 2027.
 
 ## Sources
 
