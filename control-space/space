@@ -28,6 +28,7 @@ UNIT_DIR = "/etc/systemd/system"
 SLEEP_AFTER = re.compile(r"^[1-9][0-9]{0,4}[smh]$")
 HEALTH_PATH = re.compile(r"^/[A-Za-z0-9._~/?=&%-]*$")
 NAME_PATTERN = re.compile(r"^(?!.*--)[a-z][a-z0-9-]{0,61}[a-z0-9]$")
+OCI_REFERENCE = re.compile(r"^[a-z0-9][a-z0-9._/:-]*(@sha256:[a-f0-9]{64})?$")
 DURATION = re.compile(r"^([1-9][0-9]{0,5})([smh])$")
 MAX_LEASE = 24 * 3600
 SIZE = re.compile(r"^([0-9]+(?:\.[0-9]+)?)(B|[kMGTP]B|[KMGTP]iB)?$")
@@ -302,6 +303,38 @@ def pin_address(name, ip):
           " && chmod 600 /etc/netplan/10-incus.yaml && netplan apply")
 
 
+def oci_image(reference):
+    if not reference or not OCI_REFERENCE.match(reference):
+        raise SpaceError("an app container needs --image with an OCI image reference, such as postgres:18 or ghcr.io/owner/app:1")
+    first, slash, rest = reference.partition("/")
+    registry, path = (first, rest) if slash and ("." in first or ":" in first or first == "localhost") else ("docker.io", reference)
+    remote = "oci-" + re.sub(r"[^a-z0-9]+", "-", registry).strip("-")
+    if remote not in json.loads(incus("remote", "list", "--format", "json")):
+        incus("remote", "add", remote, f"https://{registry}", "--protocol=oci", "--public")
+    return f"{remote}:{path}"
+
+
+def launch(args, config, disk, ephemeral=False):
+    app = args.kind == "app"
+    image = oci_image(args.image) if app else (args.image or DEFAULT_IMAGE)
+    config = {**config, "user.space.kind": args.kind}
+    flags = [item for key, value in config.items() for item in ("-c", f"{key}={value}")]
+    ip = free_address()
+    incus("launch", image, args.name, *(["--ephemeral"] if ephemeral else []), *flags,
+          "-d", f"root,size={disk}", "-d", f"eth0,ipv4.address={ip}", capture=ephemeral)
+    if not app:
+        pin_address(args.name, ip)
+    return app
+
+
+def remove_unused_image(fingerprint):
+    if not fingerprint or any(space.get("config", {}).get("volatile.base_image") == fingerprint for space in all_spaces()):
+        return
+    for image in json.loads(incus("image", "list", "--format", "json")):
+        if image["fingerprint"] == fingerprint and image.get("cached"):
+            incus("image", "delete", fingerprint)
+
+
 def check_name(name):
     if not NAME_PATTERN.match(name):
         raise SpaceError("names use lowercase letters, digits and single hyphens, start with a letter, end with a letter or digit and are at most 63 characters")
@@ -341,13 +374,9 @@ def create(args):
         config["user.space.service-port"] = str(args.service_port)
     if args.uses:
         config["user.space.uses"] = ",".join(dict.fromkeys(args.uses))
-    flags = [item for key, value in config.items() for item in ("-c", f"{key}={value}")]
-    ip = free_address()
-    incus("launch", args.image, args.name, *flags, "-d", f"root,size={args.disk}",
-          "-d", f"eth0,ipv4.address={ip}", capture=False)
-    pin_address(args.name, ip)
-    incus("file", "push", OWNER_KEYS, f"{args.name}/root/.ssh/authorized_keys", "--create-dirs", "--mode", "0600")
-    incus("exec", args.name, "--", "ssh-keygen", "-A")
+    if not launch(args, config, args.disk):
+        incus("file", "push", OWNER_KEYS, f"{args.name}/root/.ssh/authorized_keys", "--create-dirs", "--mode", "0600")
+        incus("exec", args.name, "--", "ssh-keygen", "-A")
     sync_unit(args.name)
     if sleep.get("user.space.sleep") == "on":
         wake(args.name, sleep.get("user.space.sleep-after", "41m"))
@@ -358,7 +387,7 @@ def create(args):
 
 def create_scratch(args):
     if args.service_port or args.uses or args.app_port or args.sleep is not None or args.sleep_after or args.sleep_wait or args.health_path:
-        raise SpaceError("a Scratch Space takes only caps, --image, --lease and --note; it never sleeps, serves or uses other spaces")
+        raise SpaceError("a Scratch Space takes only caps, --kind, --image, --lease and --note; it never sleeps, serves or uses other spaces")
     if not args.note:
         raise SpaceError("a Scratch Space needs --note naming the thread it belongs to")
     lease = args.lease or "90m"
@@ -374,11 +403,7 @@ def create_scratch(args):
         "user.space.lease-until": lease_until(lease),
         **{f"user.space.backup.{key}": value for key, value in NO_BACKUP.items()},
     }
-    flags = [item for key, value in config.items() for item in ("-c", f"{key}={value}")]
-    ip = free_address()
-    incus("launch", args.image, args.name, "--ephemeral", *flags, "-d", f"root,size={disk}",
-          "-d", f"eth0,ipv4.address={ip}")
-    pin_address(args.name, ip)
+    launch(args, config, disk, ephemeral=True)
     renew_lease(find(args.name))
     print(args.name)
     print(f"Run commands: space exec {args.name} -- COMMAND")
@@ -504,13 +529,14 @@ def address(space):
 
 
 def list_spaces(_args):
-    rows = [("NAME", "STATE", "CPU", "MEMORY", "PROCESSES", "DISK", "SLEEP", "BACKUP", "ADDRESS", "LEASE", "NOTE")]
+    rows = [("NAME", "KIND", "STATE", "CPU", "MEMORY", "PROCESSES", "DISK", "SLEEP", "BACKUP", "ADDRESS", "LEASE", "NOTE")]
     for space in sorted(all_spaces(), key=lambda i: i["name"]):
         config = space.get("config", {})
         root_disk = space.get("expanded_devices", {}).get("root", {})
         rows.append(
             (
                 space["name"],
+                config.get("user.space.kind", "system"),
                 space["status"],
                 config.get("limits.cpu") or config.get("limits.cpu.allowance", "-"),
                 config.get("limits.memory", "-"),
@@ -643,12 +669,13 @@ def start(args):
 
 
 def delete(args):
-    find(args.name)
-    consumers = [space["name"] for space in all_spaces() if args.name in uses(space.get("config", {}))]
+    space = find(args.name)
+    consumers = [other["name"] for other in all_spaces() if args.name in uses(other.get("config", {}))]
     if consumers:
         raise SpaceError(f"{args.name} is used by {', '.join(consumers)}; delete those first")
     remove_unit(args.name)
     incus("delete", "--force", args.name)
+    remove_unused_image(space.get("config", {}).get("volatile.base_image"))
     print(f"Deleted {args.name}")
 
 
@@ -668,7 +695,9 @@ def parser():
     create_cmd.add_argument("--memory", help="RAM cap (default 1GiB, Scratch 4GiB)")
     create_cmd.add_argument("--processes", type=int, default=1000, help="process cap (default 1000)")
     create_cmd.add_argument("--disk", help="disk quota (default 10GiB, Scratch 20GiB)")
-    create_cmd.add_argument("--image", default=DEFAULT_IMAGE, help=f"image (default {DEFAULT_IMAGE})")
+    create_cmd.add_argument("--kind", choices=("system", "app"), default="system",
+                            help="system: a whole distribution (default); app: one OCI image run directly")
+    create_cmd.add_argument("--image", help=f"system: Incus image (default {DEFAULT_IMAGE}); app: OCI image reference, such as postgres:18")
     create_cmd.add_argument("--app-port", type=int, help="port the app listens on")
     create_cmd.add_argument("--service-port", type=int, help="make this a Shared Service Space that serves other spaces on this port")
     create_cmd.add_argument("--uses", action="append", default=[], metavar="SPACE", help="a Shared Service Space this space needs; repeat for more")
