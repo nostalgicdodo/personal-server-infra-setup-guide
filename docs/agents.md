@@ -63,3 +63,21 @@ ssh -N -J owner@your-server -L 4096:127.0.0.1:4096 root@10.150.0.3
 ```
 
 Open <http://localhost:4096> in your browser. Sign in with the user `opencode` and the password from `/etc/opencode/env`.
+
+## Scratch Spaces for agent trials
+
+An agent tries things in a Scratch Space, a throwaway Virtual Space that cleans itself up:
+
+```
+space create trial-1 --scratch --note "thread: fix login bug" --lease 90m
+space exec trial-1 -- uname -a
+space push trial-1 ./app /root/app
+space extend trial-1 --lease 3h
+space stop trial-1
+```
+
+- Defaults are 2 CPUs, 4GiB RAM, 20GiB disk and a 90-minute Lease. A Lease can be at most 24 hours.
+- Every `space exec` and `space push` starts the Lease again. A long `space exec` keeps it alive while it runs.
+- A timer in the Control Space deletes every Scratch Space whose Lease ran out, every 5 minutes. Stopping one deletes it at once, and a Host reboot clears them all.
+- A Scratch Space has no backups, never sleeps, gets no Preview or Staging Site, and no other Virtual Space can reach it. It can reach the internet.
+- `space list` shows each Scratch Space's note and the time left on its Lease.

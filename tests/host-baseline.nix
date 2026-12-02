@@ -46,6 +46,7 @@ in
         pkgs.sshpass
         pkgs.curl
       ];
+      networking.firewall.allowedTCPPorts = [ 9000 ];
     };
 
   testScript = ''
@@ -456,6 +457,73 @@ in
         host.wait_until_succeeds(f"! incus query /1.0/network-acls/space-isolation | grep -qF '\"{c1_ip}\"'", timeout=60)
         host.wait_until_succeeds("incus list db --project spaces -c s --format csv | grep -qx STOPPED", timeout=180)
         space("delete db")
+
+    def gone(name):
+        return name not in host.succeed("incus list --project spaces --format csv -c n").split()
+
+    def leftovers(name, ip):
+        volumes = json.loads(host.succeed("incus storage volume list default --project spaces --format json"))
+        return [v["name"] for v in volumes if v["name"].split("/")[0] == name] + (
+            ["acl"] if f'"{ip}"' in host.succeed("incus query /1.0/network-acls/space-isolation") else []
+        )
+
+    with subtest("a Scratch Space skips the backup question, refuses Previews and sleep, and is deleted when its Lease runs out unless used"):
+        host.succeed(
+            "incus exec control -n -T -- sh -c 'mkdir -p /etc/systemd/system/scratch-expire.timer.d"
+            " && printf \"[Timer]\\nOnActiveSec=10s\\nOnUnitActiveSec=\\nOnUnitActiveSec=10s\\n\" > /etc/systemd/system/scratch-expire.timer.d/test.conf"
+            " && systemctl daemon-reload && systemctl restart scratch-expire.timer'"
+        )
+        client.succeed("systemd-run --unit internet ncat -lk 9000 --sh-exec 'echo internet'")
+        client_ip = client.succeed("ip -4 -o addr show eth1 | awk '{print $4}' | cut -d/ -f1").strip()
+        for bad in (
+            "create bad--name --no-sleep",
+            "create Tmp3 --scratch --note x",
+            "create tmp3 --scratch",
+            "create tmp3 --scratch --note x --lease 25h",
+            "create tmp3 --scratch --note x --sleep",
+            "create tmp3 --scratch --note x --app-port 80",
+            "create tmp3 --note x",
+        ):
+            host.fail(f"incus exec control -n -T -- space {bad}")
+        try:
+            assert space("create tmp2 --scratch --lease 60s --note 'idle trial'").splitlines()[0] == "tmp2"
+            tmp2 = space_config("tmp2")
+            assert tmp2["ephemeral"], tmp2
+            assert (tmp2["config"]["limits.cpu"], tmp2["config"]["limits.memory"], tmp2["expanded_devices"]["root"]["size"]) == ("2", "4GiB", "20GiB"), tmp2
+            tmp2_ip = ip_of("tmp2")
+            out = space("create tmp1 --scratch --memory 512MiB --disk 2GiB --lease 60s --note 'thread 29'")
+            created = time.time()
+            assert out.splitlines() == ["tmp1", "Run commands: space exec tmp1 -- COMMAND", "Copy files in: space push tmp1 LOCAL_PATH SPACE_PATH"], out
+            tmp1_ip = ip_of("tmp1")
+            row = next(line for line in space("list").splitlines() if line.startswith("tmp1 "))
+            assert re.search(r"\s[01]m\s+thread 29$", row), row
+            host.fail("incus exec control -n -T -- test -e /etc/systemd/system/space-tmp1.service")
+            host.fail("incus exec control -n -T -- space preview add tmp1 demo shop --password x")
+            host.fail("incus exec control -n -T -- space staging add tmp1 demo shop --password x")
+            host.fail("incus exec control -n -T -- space set tmp1 --sleep")
+            host.fail("incus exec control -n -T -- space extend tmp1 --lease 25h")
+            space("extend tmp1 --lease 24h")
+            assert re.search(r"\s14[0-9]{2}m\s", next(line for line in space("list").splitlines() if line.startswith("tmp1 ")))
+            space("extend tmp1 --lease 60s")
+            space("push tmp1 /etc/hostname /root/pushed")
+            assert space("exec tmp1 -- cat /root/pushed").strip() == "control"
+            space(f"exec tmp1 -- timeout 5 bash -c '</dev/tcp/{client_ip}/9000'")
+            space("exec tmp1 -- systemd-run --unit trial python3 -m http.server 7000")
+            host.wait_until_succeeds(f"timeout 5 bash -c '</dev/tcp/{tmp1_ip}/7000'", timeout=30)
+            space("start web2")
+            host.wait_until_succeeds(f"timeout -s KILL 30 incus exec web2 --project spaces -n -T -- timeout 5 bash -c '</dev/tcp/{client_ip}/9000'", timeout=120)
+            assert not reach("web2", tmp1_ip, 7000)
+            while time.time() < created + 100:
+                space("exec tmp1 -- true")
+                time.sleep(10)
+            assert not gone("tmp1")
+            host.wait_until_succeeds("! incus list --project spaces --format csv -c n | grep -qx tmp2", timeout=60)
+            assert leftovers("tmp2", tmp2_ip) == [], leftovers("tmp2", tmp2_ip)
+            space("stop tmp1")
+            assert gone("tmp1") and leftovers("tmp1", tmp1_ip) == [], leftovers("tmp1", tmp1_ip)
+        except Exception:
+            print(host.execute("incus exec control -n -T -- journalctl -u scratch-expire --no-pager -n 50; incus exec control -n -T -- systemctl list-timers --all --no-pager")[1])
+            raise
 
     with subtest("Control Space cannot change the Host, the Control Space or the Personal Space"):
         host.fail("incus exec control -n -T -- incus config set core.https_address :9999")

@@ -7,6 +7,7 @@ acl="space-isolation"
 spaces=$(incus list --project spaces --format json)
 
 targets=$(jq -c --arg domain "$DOMAIN" '[.[]
+  | select(.ephemeral | not)
   | .config as $config
   | {
       name: .name,

@@ -67,6 +67,8 @@ let
       SPACE_IMAGE_ROOTFS = spaceImage.rootfs;
       INCUS_CLIENT = "${pkgs.incus.client}/bin/incus";
       SPACE_COMMAND = "${../control-space/space}";
+      SCRATCH_EXPIRE_SERVICE = "${../control-space/scratch-expire.service}";
+      SCRATCH_EXPIRE_TIMER = "${../control-space/scratch-expire.timer}";
       INCUS_LISTEN = "${bridgeAddress}:8443";
       CADDY = "${caddy}/bin/caddy";
       CADDY_UNIT = "${./edge/caddy.service}";
