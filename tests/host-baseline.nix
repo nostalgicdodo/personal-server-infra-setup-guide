@@ -25,6 +25,7 @@ in
         ownerPublicKeys = [ keys.snakeOilPublicKey ];
         inherit ramMiB;
         inherit diskGiB;
+        scratchRamBudgetMiB = 5120;
       };
 
       virtualisation.memorySize = ramMiB;
@@ -486,15 +487,26 @@ in
         ):
             host.fail(f"incus exec control -n -T -- space {bad}")
         try:
-            assert space("create tmp2 --scratch --lease 60s --note 'idle trial'").splitlines()[0] == "tmp2"
+            _, too_big = host.execute("incus exec control -n -T -- space create tmp3 --scratch --note x --memory 1GiB 2>&1")
+            assert re.search(r"20\.0GiB disk.*5120MiB RAM left of their 5120MiB budget and the storage pool has [0-9.]+GiB disk free", too_big), too_big
+            assert gone("tmp3")
+            assert space("create tmp2 --scratch --disk 3GiB --lease 60s --note 'idle trial'").splitlines()[0] == "tmp2"
             tmp2 = space_config("tmp2")
             assert tmp2["ephemeral"], tmp2
-            assert (tmp2["config"]["limits.cpu"], tmp2["config"]["limits.memory"], tmp2["expanded_devices"]["root"]["size"]) == ("2", "4GiB", "20GiB"), tmp2
+            assert "limits.cpu" not in tmp2["config"], tmp2
+            assert (tmp2["config"]["limits.cpu.allowance"], tmp2["config"]["limits.memory"]) == ("200ms/100ms", "4GiB"), tmp2
             tmp2_ip = ip_of("tmp2")
             out = space("create tmp1 --scratch --memory 512MiB --disk 2GiB --lease 60s --note 'thread 29'")
             created = time.time()
             assert out.splitlines() == ["tmp1", "Run commands: space exec tmp1 -- COMMAND", "Copy files in: space push tmp1 LOCAL_PATH SPACE_PATH"], out
             tmp1_ip = ip_of("tmp1")
+            _, over = host.execute("incus exec control -n -T -- space create tmp3 --scratch --note x --memory 1GiB --disk 1GiB 2>&1")
+            assert "512MiB RAM left of their 5120MiB budget" in over and "Ask for less" in over, over
+            assert gone("tmp3")
+            host.fail("incus exec control -n -T -- space set tmp1 --memory 2GiB")
+            space("create tmp3 --scratch --note 'third fits' --memory 512MiB --disk 1GiB")
+            space("stop tmp3")
+            assert gone("tmp3")
             row = next(line for line in space("list").splitlines() if line.startswith("tmp1 "))
             assert re.search(r"\s[01]m\s+thread 29$", row), row
             host.fail("incus exec control -n -T -- test -e /etc/systemd/system/space-tmp1.service")

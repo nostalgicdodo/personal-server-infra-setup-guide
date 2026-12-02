@@ -30,6 +30,11 @@ HEALTH_PATH = re.compile(r"^/[A-Za-z0-9._~/?=&%-]*$")
 NAME_PATTERN = re.compile(r"^(?!.*--)[a-z][a-z0-9-]{0,61}[a-z0-9]$")
 DURATION = re.compile(r"^([1-9][0-9]{0,5})([smh])$")
 MAX_LEASE = 24 * 3600
+SIZE = re.compile(r"^([0-9]+(?:\.[0-9]+)?)(B|[kMGTP]B|[KMGTP]iB)?$")
+SIZE_UNITS = {"": 1, "B": 1, **{f"{p}B": 1000 ** (i + 1) for i, p in enumerate("kMGTP")},
+              **{f"{p}iB": 1024 ** (i + 1) for i, p in enumerate("KMGTP")}}
+MiB = 1024 ** 2
+GiB = 1024 ** 3
 LEASE_REFRESH = 60
 DEFAULT_BACKUP = {"before-change": "yes", "nightly-keep-days": "7", "provider": "yes"}
 NO_BACKUP = {"before-change": "no", "nightly-keep-days": "0", "provider": "no"}
@@ -107,6 +112,34 @@ def snapshot_before_change(space, action):
     name = f"before-{action}-{time.strftime('%Y%m%d%H%M%S')}"
     incus("snapshot", "create", space["name"], name, "--expiry", f"{days if days != '0' else '7'}d")
     print(f"Snapshot {name} taken before {action}")
+
+
+def size_bytes(size, what):
+    match = SIZE.match(size or "")
+    if not match:
+        raise SpaceError(f"{what} is a size such as 512MiB or 20GiB")
+    return int(float(match.group(1)) * SIZE_UNITS[match.group(2) or ""])
+
+
+def cpu_allowance(cpus):
+    return f"{cpus * 100}ms/100ms"
+
+
+def check_scratch_room(name, memory, disk):
+    project = json.loads(incus("query", "/1.0/projects/spaces"))
+    budget = int(project["config"]["user.scratch.ram-budget-mib"]) * MiB
+    used = sum(size_bytes(space["config"].get("limits.memory"), "--memory") for space in all_spaces() if is_scratch(space))
+    pool = json.loads(incus("query", "/1.0/storage-pools/default/resources"))["space"]
+    ram_free = max(budget - used, 0)
+    disk_free = max(pool["total"] - pool.get("used", 0), 0)
+    if used + memory <= budget and disk <= disk_free:
+        return
+    raise SpaceError(
+        f"no room for {name}: it asks for {memory // MiB}MiB RAM and {disk / GiB:.1f}GiB disk, "
+        f"but Scratch Spaces have {ram_free // MiB}MiB RAM left of their {budget // MiB}MiB budget "
+        f"and the storage pool has {disk_free / GiB:.1f}GiB disk free. "
+        "Ask for less with --memory or --disk, reuse a Scratch Space, or wait for one to end"
+    )
 
 
 def is_scratch(space):
@@ -329,9 +362,12 @@ def create_scratch(args):
     if not args.note:
         raise SpaceError("a Scratch Space needs --note naming the thread it belongs to")
     lease = args.lease or "90m"
+    memory, disk = args.memory or "4GiB", args.disk or "20GiB"
+    lease_seconds(lease)
+    check_scratch_room(args.name, size_bytes(memory, "--memory"), size_bytes(disk, "--disk"))
     config = {
-        "limits.cpu": str(args.cpu or 2),
-        "limits.memory": args.memory or "4GiB",
+        "limits.cpu.allowance": cpu_allowance(args.cpu or 2),
+        "limits.memory": memory,
         "limits.processes": str(args.processes),
         "user.space.note": args.note,
         "user.space.lease": lease,
@@ -340,7 +376,7 @@ def create_scratch(args):
     }
     flags = [item for key, value in config.items() for item in ("-c", f"{key}={value}")]
     ip = free_address()
-    incus("launch", args.image, args.name, "--ephemeral", *flags, "-d", f"root,size={args.disk or '20GiB'}",
+    incus("launch", args.image, args.name, "--ephemeral", *flags, "-d", f"root,size={disk}",
           "-d", f"eth0,ipv4.address={ip}")
     pin_address(args.name, ip)
     renew_lease(find(args.name))
@@ -476,7 +512,7 @@ def list_spaces(_args):
             (
                 space["name"],
                 space["status"],
-                config.get("limits.cpu", "-"),
+                config.get("limits.cpu") or config.get("limits.cpu.allowance", "-"),
                 config.get("limits.memory", "-"),
                 config.get("limits.processes", "-"),
                 root_disk.get("size", "-"),
@@ -500,6 +536,12 @@ def set_caps(args):
         if value is not None
     }
     changes.update(sleep_settings(args))
+    if is_scratch(space) and args.cpu is not None:
+        del changes["limits.cpu"]
+        changes["limits.cpu.allowance"] = cpu_allowance(args.cpu)
+    if is_scratch(space) and args.memory is not None:
+        current = size_bytes(space["config"].get("limits.memory"), "--memory")
+        check_scratch_room(args.name, max(size_bytes(args.memory, "--memory") - current, 0), 0)
     if is_scratch(space) and any(not key.startswith("limits.") for key in changes):
         raise SpaceError(f"{args.name} is a Scratch Space; it never sleeps")
     if "user.space.service-port" in space.get("config", {}) and args.sleep is not None:

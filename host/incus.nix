@@ -120,6 +120,13 @@ in
     description = "Size of the Incus btrfs storage pool file that holds all Virtual Space data.";
   };
 
+  options.server.scratchRamBudgetMiB = lib.mkOption {
+    type = lib.types.ints.positive;
+    default = cfg.ramMiB / 2;
+    defaultText = lib.literalExpression "config.server.ramMiB / 2";
+    description = "RAM that all Scratch Spaces together may reserve. Creating one that would pass it is refused.";
+  };
+
   config = {
     virtualisation.incus = {
       enable = true;
@@ -176,6 +183,7 @@ in
               "restricted" = "true";
               "restricted.containers.nesting" = "allow";
               "restricted.snapshots" = "allow";
+              "user.scratch.ram-budget-mib" = toString cfg.scratchRamBudgetMiB;
             };
           }
         ];

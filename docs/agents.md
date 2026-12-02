@@ -77,6 +77,8 @@ space stop trial-1
 ```
 
 - Defaults are 2 CPUs, 4GiB RAM, 20GiB disk and a 90-minute Lease. A Lease can be at most 24 hours.
+- All Scratch Spaces together may reserve only the RAM budget, `scratchRamBudgetMiB` in `server.nix` (half the Host's RAM by default). A create that would pass it, or whose disk quota doesn't fit the storage pool, is refused with the RAM and disk still free, so ask for less, reuse a Scratch Space or wait. There is no limit on how many exist.
+- `--cpu` is a share of CPU time spread over all cores, not pinned cores.
 - Every `space exec` and `space push` starts the Lease again. A long `space exec` keeps it alive while it runs.
 - A timer in the Control Space deletes every Scratch Space whose Lease ran out, every 5 minutes. Stopping one deletes it at once, and a Host reboot clears them all.
 - A Scratch Space has no backups, never sleeps, gets no Preview or Staging Site, and no other Virtual Space can reach it. It can reach the internet.
