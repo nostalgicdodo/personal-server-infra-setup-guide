@@ -1,20 +1,8 @@
 #!/usr/bin/env bash
-# Builds the OpenCode desktop app for macOS 12 in the Personal Space or on the Host. Usage: ./build --arch arm64|x64 [--version X.Y.Z] [--out DIR]
+# Builds the OpenCode desktop app for macOS 12 on Ubuntu, such as a Virtual Space. Usage: ./build --arch arm64|x64 [--version X.Y.Z] [--out DIR]
 set -euo pipefail
 
 BUN_VERSION=1.4.4
-
-if [ -e /etc/opencode/env ]; then
-  echo "build: run this in the Personal Space or on the Host, not in the Control Space" >&2
-  exit 1
-fi
-
-if [ -e /etc/NIXOS ] && [ -z "${OPENCODE_DESKTOP_FHS:-}" ]; then
-  repo=$(cd "$(dirname "$0")/.." && pwd)
-  fhs=$(nix build --no-link --print-out-paths --impure --expr \
-    "(builtins.getFlake \"path:$repo\").inputs.nixpkgs.legacyPackages.\${builtins.currentSystem}.callPackage $repo/desktop-app/fhs.nix { }")
-  OPENCODE_DESKTOP_FHS=1 exec "$fhs/bin/opencode-desktop-build" "$repo/desktop-app/build" "$@"
-fi
 
 for tool in git curl tar unzip; do
   command -v "$tool" >/dev/null || { echo "build: needs $tool (sudo apt install $tool)" >&2; exit 1; }

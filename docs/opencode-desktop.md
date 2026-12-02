@@ -27,7 +27,7 @@ Spec #13 builds an unsigned OpenCode desktop app that runs on macOS 12 Monterey 
 
 ## Building the app
 
-Run this in the Personal Space or on the Host, in a clone of this repo:
+Run this in a clone of this repo on Ubuntu. Every Virtual Space runs Ubuntu 26.04, so use the Personal Space or a Scratch Space made for the build:
 
 ```sh
 desktop-app/build --arch arm64          # Apple Silicon
@@ -38,8 +38,7 @@ desktop-app/build --arch arm64 --version 2.4.3 --out ~/builds
 - `--arch` is required: `arm64` (or `apple-silicon`) or `x64` (or `intel`).
 - `--version` defaults to the OpenCode version this repo installs in the Control Space, read from `host/incus.nix`, so the app matches the Control Space's OpenCode once the Host runs this checkout.
 - The result is one unsigned archive, `~/opencode-desktop/OpenCode-<version>-macos12-<arch>.tar.gz` unless `--out` says otherwise. Copy it to the Mac over SFTP (see [sftp.md](sftp.md)).
-- It needs `git`, `curl`, `tar` and `unzip`. It downloads Bun 1.4.4 into `~/.cache/opencode-desktop/` when `bun` isn't installed, and builds in that folder, which it deletes after a successful build. A build takes about 5 minutes and 3 GB of disk. It refuses to run in the Control Space, where the agents and the OpenCode server run.
-- On the Host, which runs NixOS, the downloaded Bun can't run directly. The build first builds a small Linux environment from [`desktop-app/fhs.nix`](../desktop-app/fhs.nix) with Nix, using this repo's pinned nixpkgs, and runs inside it. The first run on the Host downloads about 1 GB of Nix packages; later runs reuse them, and `nix-collect-garbage` removes them. The spec first kept build tools out of the Host; on 2 December 2026 the Owner chose to allow builds there too.
+- It needs `git`, `curl`, `tar` and `unzip`. It downloads Bun 1.4.4 into `~/.cache/opencode-desktop/` when `bun` isn't installed, and builds in that folder, which it deletes after a successful build. A build takes about 5 minutes and 3 GB of disk. Where it runs is up to you, but the NixOS Host can't run the downloaded Bun as is.
 
 The build clones the OpenCode release, pins every `electron` dependency to the newest Electron 43 on npm, applies the clipboard patch when it applies and the remote-server patch unless OpenCode already reads `remote-server.json`, and installs dependencies for Linux and the target Mac. It then type-checks OpenCode's desktop code against Electron 43, packs the app with OpenCode's own build, and checks the result: `LSMinimumSystemVersion` and the Mach-O minimums of the app and its Electron framework must be 12.0 or lower, the framework must be Electron 43.x, and both binaries must be built for the chosen architecture.
 
@@ -53,8 +52,8 @@ The test builds the default version and a simulated release that calls an Electr
 
 ## Installing on the Mac
 
-1. On the Mac, open the SSH port forward to the Personal Space, as [sftp.md](sftp.md) describes. Find the Personal Space's address with `incus exec control -- space list`. If you built on the Host, skip this step.
-2. In ForkLift, connect to server `localhost`, port `2222`, user `root`, with your SSH key. If you built on the Host, connect to the Host itself as your Owner user instead. Copy three files to your Mac's Downloads folder:
+1. On the Mac, open the SSH port forward to the Personal Space, as [sftp.md](sftp.md) describes. Find the Personal Space's address with `incus exec control -- space list`.
+2. In ForkLift, connect to server `localhost`, port `2222`, user `root`, with your SSH key. Copy three files to your Mac's Downloads folder:
    - the archive, `~/opencode-desktop/OpenCode-<version>-macos12-<arch>.tar.gz`;
    - the install script, `desktop-app/install-mac` from the clone of this repo you built in;
    - the connect script, `desktop-app/connect-mac` from the same clone.
