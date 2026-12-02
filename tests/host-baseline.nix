@@ -4,6 +4,19 @@ let
   keys = import "${pkgs.path}/nixos/tests/ssh-keys.nix" pkgs;
   ramMiB = 4096;
   diskGiB = 16;
+  registry = "10.150.0.1:5000";
+  appImage = pkgs.dockerTools.buildImage {
+    name = "web";
+    tag = "1";
+    copyToRoot = pkgs.buildEnv {
+      name = "web-root";
+      paths = [
+        pkgs.busybox
+        (pkgs.writeTextDir "www/index.html" "app-page\n")
+      ];
+    };
+    config.Cmd = [ "/bin/httpd" "-f" "-p" "8080" "-h" "/www" ];
+  };
 in
 {
   name = "host-baseline";
@@ -35,7 +48,20 @@ in
       users.users.root.openssh.authorizedKeys.keys = [ keys.snakeOilPublicKey ];
       users.users.${config.server.ownerUser}.initialPassword = "correct-horse";
 
-      environment.systemPackages = [ pkgs.socat ];
+      environment.systemPackages = [
+        pkgs.socat
+        pkgs.skopeo
+      ];
+      services.dockerRegistry = {
+        enable = true;
+        listenAddress = "0.0.0.0";
+        port = 5000;
+      };
+      environment.etc."containers/registries.conf".text = ''
+        [[registry]]
+        location = "${registry}"
+        insecure = true
+      '';
       system.autoUpgrade.enable = pkgs.lib.mkForce false;
     };
 
@@ -191,9 +217,9 @@ in
         host.wait_until_succeeds("test $(incus list --project spaces -c 4 --format csv | grep -c 10.150.0.) -ge 2", timeout=180)
         listing = space("list")
         rows = {line.split()[0]: line.split() for line in listing.splitlines()[1:]}
-        assert rows["web1"][:8] == ["web1", "Running", "1", "512MiB", "300", "2GiB", "on", "before-change,nightly:7d,provider"], listing
-        assert re.fullmatch(r"10\.150\.0\.\d+", rows["web1"][8]), listing
-        assert rows["web2"][7] == "none", listing
+        assert rows["web1"][:9] == ["web1", "system", "Running", "1", "512MiB", "300", "2GiB", "on", "before-change,nightly:7d,provider"], listing
+        assert re.fullmatch(r"10\.150\.0\.\d+", rows["web1"][9]), listing
+        assert rows["web2"][8] == "none", listing
 
     with subtest("stop keeps data and frees CPU and RAM; start brings it back"):
         in_space("web1", "echo kept > /root/marker")
@@ -206,7 +232,7 @@ in
 
     with subtest("Owner moves a file to and from a space over SFTP through a port forward via the Host"):
         host.wait_until_succeeds("incus list web1 --project spaces -c 4 --format csv | grep -q 10.150.0.", timeout=120)
-        web1_ip = next(line.split()[8] for line in space("list").splitlines() if line.startswith("web1 "))
+        web1_ip = next(line.split()[9] for line in space("list").splitlines() if line.startswith("web1 "))
         client.succeed(f"ssh -n -f -N -o ExitOnForwardFailure=yes -o BatchMode=yes {ssh_opts} -i /root/id -L 2222:{web1_ip}:22 owner@host >/dev/null 2>&1")
         client.succeed("echo round-trip > /tmp/up.txt")
         client.succeed("printf 'put /tmp/up.txt /root/up.txt\\nget /root/up.txt /tmp/down.txt\\n' > /tmp/sftp-batch")
@@ -467,6 +493,43 @@ in
         return [v["name"] for v in volumes if v["name"].split("/")[0] == name] + (
             ["acl"] if f'"{ip}"' in host.succeed("incus query /1.0/network-acls/space-isolation") else []
         )
+
+    with subtest("an app container runs an OCI image with caps, the same network rules and clean deletion"):
+        host.succeed("skopeo copy --insecure-policy --dest-tls-verify=false docker-archive:${appImage} docker://127.0.0.1:5000/test/web:1")
+        image_count = len(json.loads(host.succeed("incus image list --format json")))
+        try:
+            host.succeed("printf 'none\\n' | incus exec control -- space create app1 --kind app --image ${registry}/test/web:1 --cpu 1 --memory 256MiB --disk 1GiB --app-port 8080 --no-sleep")
+        except Exception:
+            print(host.execute("journalctl -u incus -n 60 --no-pager; incus image list")[1])
+            raise
+        app = space_config("app1")
+        assert (app["config"].get("image.type"), app["config"]["user.space.kind"]) == ("oci", "app"), app["config"]
+        assert (app["config"]["limits.cpu"], app["config"]["limits.memory"]) == ("1", "256MiB"), app["config"]
+        assert app["expanded_devices"]["eth0"]["security.acls"] == "space-isolation", app["expanded_devices"]
+        assert app["expanded_devices"]["root"]["size"] == "1GiB", app["expanded_devices"]
+        app_ip = ip_of("app1")
+        try:
+            host.wait_until_succeeds(f"incus list app1 --project spaces -c 4 --format csv | grep -qF {app_ip}", timeout=120)
+            assert in_space("app1", "cat /sys/fs/cgroup/memory.max").strip() == str(256 * 1024 * 1024)
+            assert in_space("app1", "nproc").strip() == "1"
+            rows = {line.split()[0]: line.split() for line in space("list").splitlines()[1:]}
+            assert (rows["app1"][1], rows["web2"][1]) == ("app", "system"), rows
+            app_preview = "demo-3--shop.previews.test.invalid"
+            space("preview add app1 demo-3 shop --password app")
+            client.wait_until_succeeds(f"curl -sk -m 10 --resolve {app_preview}:443:{host_ip} -u preview:app https://{app_preview}/ | grep -q app-page", timeout=180)
+            host.wait_until_succeeds(f"incus exec edge -n -T -- curl -s -m 5 http://{app_ip}:8080/ | grep -q app-page", timeout=60)
+            assert not reach("web2", app_ip, 8080)
+        except Exception:
+            diagnose("app1")
+            raise
+        fingerprint = app["config"]["volatile.base_image"]
+        space("delete app1")
+        assert gone("app1")
+        host.wait_until_succeeds(f"! incus query /1.0/network-acls/space-isolation | grep -qF '\"{app_ip}\"'", timeout=60)
+        assert leftovers("app1", app_ip) == [], leftovers("app1", app_ip)
+        host.wait_until_succeeds(f"test $(incus image list --format csv | wc -l) -eq {image_count}", timeout=240)
+        pool_volumes = host.succeed("incus storage volume list default --format csv -c n")
+        assert fingerprint not in pool_volumes, pool_volumes
 
     with subtest("a Scratch Space skips the backup question, refuses Previews and sleep, and is deleted when its Lease runs out unless used"):
         host.succeed(
