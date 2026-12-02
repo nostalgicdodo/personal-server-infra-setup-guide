@@ -1,0 +1,36 @@
+diff --git a/packages/desktop/src/main/service/background-service.ts b/packages/desktop/src/main/service/background-service.ts
+index f6002ba..368d4d3 100644
+--- a/packages/desktop/src/main/service/background-service.ts
++++ b/packages/desktop/src/main/service/background-service.ts
+@@ -33,7 +33,31 @@ export const layer = Layer.effect(
+   }),
+ )
+ 
++const RemoteServer = Schema.Struct({ url: Schema.String, password: Schema.NullOr(Schema.String) })
++
++const remoteServer = Effect.fn("BackgroundService.remoteServer")(function* () {
++  const fs = yield* FileSystem.FileSystem
++  const path = yield* Path.Path
++  const text = yield* fs
++    .readFileString(path.join(app.getPath("userData"), "remote-server.json"))
++    .pipe(Effect.orElseSucceed(() => undefined))
++
++  if (text === undefined) return undefined
++  const remote = Schema.decodeUnknownSync(Schema.fromJsonString(RemoteServer))(text)
++
++  return { url: new URL(remote.url).origin, password: remote.password } satisfies SidecarCredentials.Data
++})
++
+ const connect = Effect.fn("BackgroundService.connect")(function* (mode: "initial" | "reconnect") {
++  const remote = yield* remoteServer()
++
++  if (remote) {
++    yield* Effect.logInfo("using remote server", endpoint(remote.url))
++    SidecarCredentials.set(remote)
++
++    return remote
++  }
++
+   yield* Effect.logInfo("starting v2 background service")
+   const fs = yield* FileSystem.FileSystem
+   const path = yield* Path.Path
