@@ -535,7 +535,7 @@ in
         pool_volumes = host.succeed("incus storage volume list default --all-projects --format csv -c n")
         assert fingerprint not in pool_volumes, pool_volumes
 
-    with subtest("a Scratch Space skips the backup question, refuses Previews and sleep, and is deleted when its Lease runs out unless used"):
+    with subtest("a Scratch Space skips the backup question, refuses Previews and sleep, takes a live Boost and copies from another space, and is deleted when its Lease runs out unless used"):
         host.succeed(
             "incus exec control -n -T -- sh -c 'mkdir -p /etc/systemd/system/scratch-expire.timer.d"
             " && printf \"[Timer]\\nOnActiveSec=10s\\nOnUnitActiveSec=\\nOnUnitActiveSec=10s\\n\" > /etc/systemd/system/scratch-expire.timer.d/test.conf"
@@ -591,11 +591,28 @@ in
             host.wait_until_succeeds(f"timeout 5 bash -c '</dev/tcp/{tmp1_ip}/7000'", timeout=30)
             space("start web2")
             host.wait_until_succeeds(f"timeout -s KILL 30 incus exec web2 --project spaces -n -T -- timeout 5 bash -c '</dev/tcp/{client_ip}/9000'", timeout=120)
+            trial_pid = space("exec tmp1 -- systemctl show -P MainPID trial").strip()
+            space("boost tmp1 --memory 1GiB --for 10m")
+            host.fail("incus exec control -n -T -- space boost tmp1 --memory 64GiB --for 1m")
+            space("boost tmp1 --memory 768MiB --cpu 3 --for 30s")
+            boosted = space_config("tmp1")["config"]
+            assert (boosted["limits.memory"], boosted["limits.cpu.allowance"]) == ("768MiB", "300ms/100ms"), boosted
+            assert space("exec tmp1 -- cat /sys/fs/cgroup/memory.max").strip() == str(768 * 1024 * 1024)
+            space("exec web2 -- sh -c 'mkdir -p /srv/build/lib && echo built > /srv/build/lib/out'")
+            lease_before = space_config("tmp1")["config"]["user.space.lease-until"]
+            time.sleep(2)
+            assert "Copied" in space("copy web2:/srv/build tmp1:/opt")
+            assert space("exec tmp1 -- cat /opt/build/lib/out").strip() == "built"
+            assert space_config("tmp1")["config"]["user.space.lease-until"] > lease_before
             assert not reach("web2", tmp1_ip, 7000)
             while time.time() < created + 100:
                 space("exec tmp1 -- true")
                 time.sleep(10)
             assert not gone("tmp1")
+            host.wait_until_succeeds("! incus config get tmp1 user.space.boost-until --project spaces | grep -q .", timeout=45)
+            ended = space_config("tmp1")["config"]
+            assert (ended["limits.memory"], ended["limits.cpu.allowance"], "user.space.boost-until" in ended) == ("512MiB", "200ms/100ms", False), ended
+            assert space("exec tmp1 -- systemctl show -P MainPID trial").strip() == trial_pid
             host.wait_until_succeeds("! incus list --project spaces --format csv -c n | grep -qx tmp2", timeout=60)
             assert leftovers("tmp2", tmp2_ip) == [], leftovers("tmp2", tmp2_ip)
             space("stop tmp1")
