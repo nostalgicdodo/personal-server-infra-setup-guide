@@ -504,7 +504,7 @@ in
             assert "512MiB RAM left of their 5120MiB budget" in over and "Ask for less" in over, over
             assert gone("tmp3")
             host.fail("incus exec control -n -T -- space set tmp1 --memory 2GiB")
-            space("create tmp3 --scratch --note 'third fits' --memory 512MiB --disk 1GiB")
+            space("create tmp3 --scratch --note 'third fits' --memory 512MiB --disk 2GiB")
             space("stop tmp3")
             assert gone("tmp3")
             row = next(line for line in space("list").splitlines() if line.startswith("tmp1 "))
