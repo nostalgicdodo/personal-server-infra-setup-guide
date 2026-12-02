@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the OpenCode desktop app for macOS 12 on Ubuntu, such as a Virtual Space. Usage: ./build --arch arm64|x64 [--version X.Y.Z] [--out DIR]
+# Builds the OpenCode desktop app for macOS 12 on Ubuntu, such as the Personal Space. Usage: ./build --arch arm64|x64 [--version X.Y.Z] [--out DIR]
 set -euo pipefail
 
 BUN_VERSION=1.4.4

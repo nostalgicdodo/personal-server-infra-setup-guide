@@ -27,7 +27,7 @@ Spec #13 builds an unsigned OpenCode desktop app that runs on macOS 12 Monterey 
 
 ## Building the app
 
-Run this in a clone of this repo on Ubuntu. Every Virtual Space runs Ubuntu 26.04, so use the Personal Space or a Scratch Space made for the build:
+Run this in the Personal Space, which runs Ubuntu 26.04, in a clone of this repo:
 
 ```sh
 desktop-app/build --arch arm64          # Apple Silicon
