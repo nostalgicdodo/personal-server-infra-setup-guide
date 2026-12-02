@@ -527,7 +527,7 @@ in
         assert gone("app1")
         host.wait_until_succeeds(f"! incus query /1.0/network-acls/space-isolation | grep -qF '\"{app_ip}\"'", timeout=60)
         assert leftovers("app1", app_ip) == [], leftovers("app1", app_ip)
-        assert len(json.loads(host.succeed("incus image list --format json"))) == image_count, host.succeed("incus image list")
+        host.wait_until_succeeds(f"test $(incus image list --format csv | wc -l) -eq {image_count}", timeout=240)
         pool_volumes = host.succeed("incus storage volume list default --format csv -c n")
         assert fingerprint not in pool_volumes, pool_volumes
 

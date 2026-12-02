@@ -8,7 +8,7 @@ space create cache --kind app --image ghcr.io/owner/cache:1 --scratch --note "th
 ```
 
 - `--image` is a registry reference. With no registry host, it comes from Docker Hub. The first use of a registry adds an Incus remote named `oci-<registry>` in the Control Space.
-- The Host downloads the image when the space is created. Deleting the last space that uses it deletes the image too.
+- The Host downloads the image when the space is created. The Host deletes the image about two minutes after the last space that uses it is gone.
 - An app container gets the same caps, disk quota, network rules, Previews, Auto-Sleep and snapshots as a system container. Lasting spaces still ask for a backup policy.
 - It has no SSH server and no Owner key. Use `space exec NAME -- COMMAND` if the image has a shell.
 - `space list` shows each space's kind: `system` or `app`.

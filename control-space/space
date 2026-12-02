@@ -327,14 +327,6 @@ def launch(args, config, disk, ephemeral=False):
     return app
 
 
-def remove_unused_image(fingerprint):
-    if not fingerprint or any(space.get("config", {}).get("volatile.base_image") == fingerprint for space in all_spaces()):
-        return
-    for image in json.loads(incus("image", "list", "--format", "json")):
-        if image["fingerprint"] == fingerprint and image.get("cached"):
-            incus("image", "delete", fingerprint)
-
-
 def check_name(name):
     if not NAME_PATTERN.match(name):
         raise SpaceError("names use lowercase letters, digits and single hyphens, start with a letter, end with a letter or digit and are at most 63 characters")
@@ -669,13 +661,12 @@ def start(args):
 
 
 def delete(args):
-    space = find(args.name)
+    find(args.name)
     consumers = [other["name"] for other in all_spaces() if args.name in uses(other.get("config", {}))]
     if consumers:
         raise SpaceError(f"{args.name} is used by {', '.join(consumers)}; delete those first")
     remove_unit(args.name)
     incus("delete", "--force", args.name)
-    remove_unused_image(space.get("config", {}).get("volatile.base_image"))
     print(f"Deleted {args.name}")
 
 
