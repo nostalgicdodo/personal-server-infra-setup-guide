@@ -50,6 +50,24 @@ When it fails:
 
 The test builds the default version and a simulated release that calls an Electron 44 API. It takes about 5 minutes with a warm cache, and runs by hand, not in CI: `cd desktop-app && bun test --timeout 1800000`. Set `OPENCODE_REPO` to a local OpenCode clone to build from it instead of GitHub.
 
+## Installing on the Mac
+
+1. On the Mac, open the SSH port forward to the Personal Space, as [sftp.md](sftp.md) describes. Find the Personal Space's address with `incus exec control -- space list`.
+2. In ForkLift, connect to server `localhost`, port `2222`, user `root`, with your SSH key. Copy two files to your Mac's Downloads folder:
+   - the archive, `~/opencode-desktop/OpenCode-<version>-macos12-<arch>.tar.gz`;
+   - the install script, `desktop-app/install-mac` from the clone of this repo you built in.
+3. Quit OpenCode if it's running. In Terminal, run:
+
+   ```sh
+   bash ~/Downloads/install-mac ~/Downloads/OpenCode-2.2.3-macos12-arm64.tar.gz
+   ```
+
+4. Open OpenCode from Applications.
+
+The script refuses an archive that `desktop-app/build` didn't produce: the file name must be `OpenCode-<version>-macos12-<arch>.tar.gz`, it must hold only `OpenCode.app`, and the app must report that OpenCode version, bundle Electron 43, be built for that architecture and include the remote-server patch. It also refuses an Apple Silicon build on an Intel Mac. It then clears the app's extended attributes (the quarantine flag among them), signs it with an ad-hoc identity (`codesign --sign -`) and replaces `/Applications/OpenCode.app`. It replaces only an earlier macOS 12 build: if `/Applications/OpenCode.app` bundles another Electron, such as the official app, it stops and asks you to move that app yourself. It doesn't need `sudo` when your user is an administrator; otherwise it asks you to run it again with `sudo`.
+
+An ad-hoc signature is valid only on this Mac and isn't notarized. Gatekeeper doesn't stop the app, because the script cleared the quarantine flag. Copying the installed app to another Mac brings the warnings back.
+
 ## Sources
 
 - OpenCode v2.2.3 source: `packages/desktop/package.json`, `electron-builder.config.ts`, `script/pack.ts`, `src/main/service/background-service.ts`, `src/main/windows/security.ts` (`wireRendererHeaders`), `src/main/files/index.ts`, `packages/server/src/cors.ts`.

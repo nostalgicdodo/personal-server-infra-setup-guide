@@ -1,0 +1,79 @@
+#!/bin/bash
+# Installs a macOS 12 OpenCode build from desktop-app/build on the Mac. Usage: bash install-mac OpenCode-<version>-macos12-<arch>.tar.gz
+set -euo pipefail
+
+APP_NAME=OpenCode.app
+ELECTRON_MAJOR=43
+DEST_DIR=/Applications
+DEST="$DEST_DIR/$APP_NAME"
+
+fail() { echo "install-mac: $*" >&2; exit 1; }
+
+plist() { /usr/libexec/PlistBuddy -c "Print :$2" "$1" 2>/dev/null || true; }
+
+electron_version() { plist "$1/Contents/Frameworks/Electron Framework.framework/Resources/Info.plist" CFBundleVersion; }
+
+[ $# -eq 1 ] || fail "usage: bash install-mac OpenCode-<version>-macos12-<arch>.tar.gz"
+archive=$1
+[ "$(uname -s)" = Darwin ] || fail "run this on the Mac"
+[ -f "$archive" ] || fail "$archive is not a file"
+
+name=$(basename "$archive")
+[[ $name =~ ^OpenCode-([0-9]+\.[0-9]+\.[0-9]+)-macos12-(arm64|x64)\.tar\.gz$ ]] ||
+  fail "$name is not an archive from desktop-app/build (expected OpenCode-<version>-macos12-<arch>.tar.gz)"
+version=${BASH_REMATCH[1]}
+arch=${BASH_REMATCH[2]}
+[ "$arch" = arm64 ] && lipo_arch=arm64 || lipo_arch=x86_64
+
+if [ "$arch" = arm64 ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" != 1 ]; then
+  fail "$name is for Apple Silicon, but this Mac has an Intel processor: build with --arch x64"
+fi
+
+entries=$(tar -tzf "$archive" 2>/dev/null) || fail "$name is not a readable .tar.gz archive"
+while IFS= read -r entry; do
+  case "$entry" in
+    "$APP_NAME" | "$APP_NAME/" | "$APP_NAME/"*) ;;
+    *) fail "$name contains $entry, outside $APP_NAME" ;;
+  esac
+  case "/$entry/" in */../*) fail "$name contains the unsafe path $entry" ;; esac
+done <<<"$entries"
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+tar -xzf "$archive" -C "$work"
+app="$work/$APP_NAME"
+
+found=$(plist "$app/Contents/Info.plist" CFBundleShortVersionString)
+[ "$found" = "$version" ] || fail "$name holds OpenCode ${found:-of unknown version}, not $version"
+electron=$(electron_version "$app")
+[[ $electron == "$ELECTRON_MAJOR".* ]] || fail "$name bundles Electron ${electron:-of unknown version}, not $ELECTRON_MAJOR.x"
+executable="$app/Contents/MacOS/$(plist "$app/Contents/Info.plist" CFBundleExecutable)"
+[ -f "$executable" ] || fail "$name has no app executable"
+[[ " $(lipo -archs "$executable") " == *" $lipo_arch "* ]] || fail "$name is not built for $arch"
+grep -q remote-server.json "$app/Contents/Resources/app.asar" 2>/dev/null ||
+  fail "$name lacks the remote-server patch, so it isn't a desktop-app/build archive"
+
+if [ -e "$DEST" ]; then
+  old=$(electron_version "$DEST")
+  [[ $old == "$ELECTRON_MAJOR".* ]] ||
+    fail "$DEST is not a macOS 12 build from desktop-app/build (Electron ${old:-unknown}). Move it out of $DEST_DIR yourself, then run this again."
+  if pgrep -f "$DEST/Contents/MacOS/" >/dev/null; then
+    fail "OpenCode is running. Quit it, then run this again."
+  fi
+fi
+
+[ -w "$DEST_DIR" ] || fail "$DEST_DIR isn't writable for $(whoami). Run this again with sudo."
+
+echo "Signing OpenCode $version ($arch) with an ad-hoc identity"
+xattr -cr "$app"
+codesign --force --deep --sign - "$app"
+codesign --verify --deep --strict "$app"
+
+staging="$DEST_DIR/.$APP_NAME.installing"
+rm -rf "$staging"
+ditto "$app" "$staging"
+rm -rf "$DEST"
+mv "$staging" "$DEST"
+xattr -dr com.apple.quarantine "$DEST" 2>/dev/null || true
+
+echo "Installed OpenCode $version in $DEST"
