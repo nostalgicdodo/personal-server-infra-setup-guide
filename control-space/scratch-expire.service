@@ -1,5 +1,5 @@
 [Unit]
-Description=Delete Scratch Spaces whose Lease ran out
+Description=End Boosts and delete Scratch Spaces whose Lease ran out
 
 [Service]
 Type=oneshot

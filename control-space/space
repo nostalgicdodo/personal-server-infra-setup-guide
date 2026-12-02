@@ -11,6 +11,7 @@ import secrets
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -44,6 +45,10 @@ SIZE_UNITS = {"": 1, "B": 1, **{f"{p}B": 1000 ** (i + 1) for i, p in enumerate("
 MiB = 1024 ** 2
 GiB = 1024 ** 3
 LEASE_REFRESH = 60
+BOOST_UNTIL = "user.space.boost-until"
+BOOST_ORIGINAL = "user.space.boost-original."
+UNSET = "unset"
+NO_CAP = "none"
 DEFAULT_BACKUP = {"before-change": "yes", "nightly-keep-days": "7", "provider": "yes"}
 NO_BACKUP = {"before-change": "no", "nightly-keep-days": "0", "provider": "no"}
 BACKUP_PROMPT = (
@@ -154,14 +159,18 @@ def is_scratch(space):
     return bool(space.get("ephemeral"))
 
 
-def lease_seconds(lease):
-    match = DURATION.match(lease or "")
+def duration_seconds(value, what):
+    match = DURATION.match(value or "")
     if not match:
-        raise SpaceError("a Lease is a number and s, m or h, such as 90m")
+        raise SpaceError(f"a {what} is a number and s, m or h, such as 90m")
     seconds = int(match.group(1)) * {"s": 1, "m": 60, "h": 3600}[match.group(2)]
     if seconds > MAX_LEASE:
-        raise SpaceError("a Lease can be at most 24 hours")
+        raise SpaceError(f"a {what} can be at most 24 hours")
     return seconds
+
+
+def lease_seconds(lease):
+    return duration_seconds(lease, "Lease")
 
 
 def lease_until(lease):
@@ -557,8 +566,88 @@ def extend(args):
     print(f"{args.name} now has {time_left(find(args.name))} left")
 
 
+def configure(name, values):
+    kept = {key: value for key, value in values.items() if value != UNSET}
+    if kept:
+        incus("config", "set", name, *(f"{key}={value}" for key, value in kept.items()))
+    for key in values.keys() - kept.keys():
+        incus("config", "unset", name, key)
+
+
+def boost_originals(config):
+    return {key[len(BOOST_ORIGINAL):]: UNSET if value == NO_CAP else value
+            for key, value in config.items() if key.startswith(BOOST_ORIGINAL)}
+
+
+def boost(args):
+    space = find(args.name)
+    config = space.get("config", {})
+    if args.cpu is None and args.memory is None:
+        raise SpaceError("a Boost needs --cpu, --memory or both")
+    seconds = duration_seconds(args.duration, "Boost")
+    cpu_key = "limits.cpu.allowance" if is_scratch(space) else "limits.cpu"
+    caps = {}
+    if args.cpu is not None:
+        caps[cpu_key] = cpu_allowance(args.cpu) if is_scratch(space) else str(args.cpu)
+    if args.memory is not None:
+        caps["limits.memory"] = args.memory
+        if is_scratch(space):
+            current = size_bytes(config.get("limits.memory"), "--memory")
+            check_scratch_room(args.name, max(size_bytes(args.memory, "--memory") - current, 0), 0)
+        else:
+            size_bytes(args.memory, "--memory")
+    originals = boost_originals(config) if BOOST_UNTIL in config else {
+        key: config.get(key, UNSET) for key in (cpu_key, "limits.memory")}
+    configure(args.name, {
+        **{BOOST_ORIGINAL + key: NO_CAP if value == UNSET else value for key, value in originals.items()},
+        **originals, **caps, BOOST_UNTIL: str(int(time.time()) + seconds),
+    })
+    renew_lease(space)
+    print(f"Boosted {args.name} for {args.duration}; its caps go back on their own when it ends")
+
+
+def end_boost(space):
+    originals = boost_originals(space["config"])
+    configure(space["name"], {**originals, **{BOOST_ORIGINAL + key: UNSET for key in originals}, BOOST_UNTIL: UNSET})
+
+
+def boost_ended(space):
+    until = space.get("config", {}).get(BOOST_UNTIL)
+    return until is not None and int(until) <= time.time()
+
+
+def copy(args):
+    source_name, source_path = split_location(args.source)
+    target_name, target_dir = split_location(args.target)
+    source, target = find(source_name), find(target_name)
+    renew_lease(target)
+    with tempfile.TemporaryDirectory() as staging:
+        incus("file", "pull", "--recursive", f"{source_name}/{source_path.lstrip('/')}", staging)
+        (item,) = os.listdir(staging)
+        local = os.path.join(staging, item)
+        if os.path.isdir(local):
+            incus("file", "push", "--recursive", "--create-dirs", local, f"{target_name}/{target_dir.strip('/')}")
+        else:
+            incus("file", "push", "--create-dirs", local, f"{target_name}/{target_dir.strip('/')}/{item}")
+    renew_lease(source)
+    renew_lease(target)
+    print(f"Copied {args.source} into {target_name}:/{target_dir.strip('/')}/{item}")
+
+
+def split_location(location):
+    name, sep, path = location.partition(":")
+    if not sep or not name or not path.startswith("/"):
+        raise SpaceError(f"{location} is not SPACE:/PATH")
+    return name, path
+
+
 def expire(_args):
     for space in all_spaces():
+        if boost_ended(space):
+            try:
+                end_boost(space)
+            except SpaceError as error:
+                print(f"space: {error}", file=sys.stderr)
         if is_scratch(space) and time_left(space) == "expired":
             try:
                 delete(argparse.Namespace(name=space["name"]))
@@ -676,6 +765,8 @@ def set_caps(args):
         if value is not None
     }
     changes.update(sleep_settings(args))
+    if BOOST_UNTIL in space.get("config", {}) and (args.cpu is not None or args.memory is not None):
+        raise SpaceError(f"{args.name} has a Boost; change its CPU or RAM caps after the Boost ends")
     if is_scratch(space) and args.cpu is not None:
         del changes["limits.cpu"]
         changes["limits.cpu.allowance"] = cpu_allowance(args.cpu)
@@ -864,7 +955,17 @@ def parser():
     extend_cmd.add_argument("name")
     extend_cmd.add_argument("--lease", required=True, help="at most 24h")
     extend_cmd.set_defaults(func=extend)
-    commands.add_parser("expire", help="delete Scratch Spaces whose Lease ran out (run by a timer)").set_defaults(func=expire)
+    boost_cmd = commands.add_parser("boost", help="raise a space's CPU or RAM caps for a while, live; a new Boost replaces the last one")
+    boost_cmd.add_argument("name")
+    boost_cmd.add_argument("--cpu", type=int, help="CPU cores (Scratch: share of CPU time)")
+    boost_cmd.add_argument("--memory", help="RAM cap, such as 8GiB")
+    boost_cmd.add_argument("--for", dest="duration", required=True, help="how long, at most 24h, such as 45m")
+    boost_cmd.set_defaults(func=boost)
+    copy_cmd = commands.add_parser("copy", help="copy a file or folder from one space into a folder of another, through the Control Space")
+    copy_cmd.add_argument("source", metavar="SPACE:/PATH")
+    copy_cmd.add_argument("target", metavar="SPACE:/FOLDER")
+    copy_cmd.set_defaults(func=copy)
+    commands.add_parser("expire", help="end Boosts that ran out and delete Scratch Spaces whose Lease ran out (run by a timer)").set_defaults(func=expire)
     for name, func, text in (
         ("stop", stop, "stop a Virtual Space and keep its data"),
         ("start", start, "start a stopped Virtual Space"),
