@@ -13,5 +13,6 @@
     ownerPublicKeys = [ "ssh-ed25519 AAAA... owner@desktop" ];
     ramMiB = 32768;
     diskGiB = 400;
+    scratchRamBudgetMiB = 16384;
   };
 }
