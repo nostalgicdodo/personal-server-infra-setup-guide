@@ -1,0 +1,33 @@
+# OpenCode desktop for macOS 12: design log
+
+Spec #13 builds an unsigned OpenCode desktop app that runs on macOS 12 Monterey by pinning Electron 43. This log records what the spike (#14) proved on 2 December 2026 and what the build (#15), install script (#16) and connection (#17) tickets follow.
+
+## Spike setup
+
+- OpenCode 2.2.3, the version the Control Space runs, from tag `v2.2.3` of `github.com/anomalyco/opencode`. Its desktop app is `packages/desktop`, built with Bun 1.4.4, electron-vite and electron-builder 26.15.7, and it pins Electron 44.9.1.
+- Electron overridden to 43.8.13, the newest 43.x on npm (24 November 2026), in `packages/desktop`, `packages/gui-plugins` and `packages/plugin`.
+- A Linux x64 container. The darwin CLI came from npm `@opencode/cli-darwin-arm64@2.2.3`, and the darwin node-pty prebuild from `@lydell/node-pty-darwin-arm64@1.2.0-beta.12`, both installed with `bun install --os=darwin --cpu=arm64`.
+
+## Findings
+
+1. **OpenCode 2.2.3 builds against Electron 43 with one small patch.** `bun install`, `bun run build` and `tsc -b` succeed with Electron 43. Type checking against Electron 43's types finds one incompatibility, the clipboard: OpenCode calls Electron 44's async `clipboard.read()` (returns `ClipboardItem[]`) and awaits `clipboard.writeText()`. In Electron 43, `read(format)` is synchronous and needs a format, and `writeText` returns nothing, so image paste and copy break. [`desktop-app/patches/electron-43-clipboard.patch`](../desktop-app/patches/electron-43-clipboard.patch) uses `clipboard.readImage()` and a synchronous `writeText` instead. No other package that imports `electron` (`gui-plugins`, `plugin`, `plugin-browser`) fails to type-check.
+2. **OpenCode's own packaging produces the darwin app on Linux.** OpenCode's `script/pack.ts` already builds macOS with `electron-builder --mac --dir -c.mac.identity=null`. On Linux one override is needed: the prod channel's `mac.icon` is an Icon Composer `icon.icon`, which needs Xcode's `actool`, so pass `-c.mac.icon=resources/icons/icon.icns`. macOS 12 uses the ICNS anyway. electron-builder skips signing ("supported only on macOS"). Electron's plain packaging is not needed.
+3. **The output passes the spec's checks** (arm64, 30 s to package, 721 MB unpacked): `LSMinimumSystemVersion` is 12.0, the Electron framework is 43.8.13 with a Mach-O minimum of 12.0, and the app binary is arm64. Mach-O minimums come from `LC_BUILD_VERSION`, readable on Linux without Apple tools.
+4. **The bundled OpenCode CLI needs macOS 13.** Its Mach-O minimum is 13.0 for both `cli-darwin-arm64` and `cli-darwin-x64-baseline` 2.2.3, so the local server the app normally starts can't run on Monterey. Turning off that server is required, not optional.
+5. **The app can't use a remote server instead of its own today.** The app's server list accepts other servers with a URL and password, but at launch the main process always starts the bundled CLI (`serve --service`) and shows a local-server startup error page if that fails. [`desktop-app/patches/remote-server.patch`](../desktop-app/patches/remote-server.patch) (24 lines) adds one branch: if `remote-server.json` exists in the app's data folder (`~/Library/Application Support/ai.opencode.desktop/` on macOS), the app uses its `url` and `password` as its server and starts nothing. The main process already adds the Basic `opencode:<password>` header for `127.0.0.1` and `localhost` URLs only, which fits an SSH port forward, and the server already allows the app's `oc://renderer` origin.
+6. **The remote-server patch works end to end.** A Linux build of the same patched source on Electron 43 ran under Xvfb against `opencode serve --hostname 127.0.0.1 --port 4096` with `OPENCODE_SERVER_PASSWORD` set. Without the file it started `opencode-cli serve --service`. With the file it started no CLI, logged "using remote server" and loaded the server's projects and models. With a wrong password it loaded neither.
+7. **Both patches are tied to 2.2.3.** OpenCode 2.4.3 (29 November 2026) still pins Electron 44.9.1 and the same clipboard calls, but its `background-service.ts` no longer has `connect`, so the remote-server patch won't apply there. The build must check that each patch applies and fail with a clear message when one doesn't.
+
+## For the build ticket
+
+- Use OpenCode's `packages/desktop` build: `OPENCODE_CHANNEL=prod OPENCODE_TARGET=darwin-<arch> OPENCODE_VERSION=<v> bun run build`, then `electron-builder --mac --<arch> --publish never --config electron-builder.config.ts --dir -c.mac.identity=null -c.mac.icon=resources/icons/icon.icns`, and archive `dist/mac-<arch>/OpenCode.app`.
+- Put the darwin CLI at `packages/cli/dist/cli-darwin-<arch>/` (npm `@opencode/cli-darwin-arm64` or `@opencode/cli-darwin-x64-baseline`, same version) so `build.ts` bundles it, and add the darwin node-pty prebuild. The app's packaging checks refuse a missing or wrong-architecture CLI, even though the patched app never runs it.
+- Apply both patches before building, and treat a failing Electron 43 type check (`tsc -b` in `packages/desktop`) as "the pin reached its limit".
+- `ghostty-web` is a GitHub dependency. It downloads normally in the Personal Space. The spike's container couldn't fetch GitHub tarballs, so it used a local clone.
+
+## Sources
+
+- OpenCode v2.2.3 source: `packages/desktop/package.json`, `electron-builder.config.ts`, `script/pack.ts`, `src/main/service/background-service.ts`, `src/main/windows/security.ts` (`wireRendererHeaders`), `src/main/files/index.ts`, `packages/server/src/cors.ts`.
+- Electron 43.8.13 and 44.9.1 type definitions (`electron.d.ts`, `Clipboard.read` and `writeText`).
+- npm registry: `electron` 43.8.13, `@opencode/cli-darwin-arm64` 2.2.3 (30 October 2026) and 2.4.3 (29 November 2026).
+- Electron 44 release notes, macOS 13 required: https://electronjs.org/blog/electron-44-0
