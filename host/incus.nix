@@ -82,6 +82,7 @@ let
       OPENCODE = "${opencode}";
       CLAUDE_CODE = "${claudeCode}";
       OPENCODE_UNIT = "${./agents/opencode.service}";
+      AGENT_GUIDE = "${../control-space/agent-guide.md}";
       DOMAIN = cfg.domain;
       OWNER_KEYS = pkgs.writeText "owner-keys" (lib.concatLines config.server.ownerPublicKeys);
     };

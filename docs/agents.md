@@ -7,6 +7,8 @@ The bootstrap installs two agents in the Control Space:
 
 The bootstrap stores no Claude or OpenCode sign-in. You sign in yourself, once.
 
+Both agents get the same space guide, [control-space/agent-guide.md](../control-space/agent-guide.md), as their global instructions: `/root/.claude/CLAUDE.md` for Claude Code and `/root/.config/opencode/AGENTS.md` for OpenCode. Every thread has it in context, whatever folder it works in. It lays out when to use a Scratch Space, a Template, a Boost or a separate space, and leaves the choice to the agent. Each bootstrap run writes both files again from this repo, so change the guide here, not in the Control Space.
+
 ## 1. Give the Control Space write access to this repo
 
 The bootstrap creates a deploy key inside the Control Space and prints its public half at the end of its run. The private half never leaves the Control Space. To see the public half again, run on the Host:

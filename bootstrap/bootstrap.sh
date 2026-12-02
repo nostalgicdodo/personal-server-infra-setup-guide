@@ -150,6 +150,8 @@ ensure_agents() {
     incus exec control -n -T -- mv -f "/usr/local/bin/${tool%%:*}.new" "/usr/local/bin/${tool%%:*}"
   done
   incus file push "$OPENCODE_UNIT" control/etc/systemd/system/opencode.service
+  incus file push "$AGENT_GUIDE" control/root/.claude/CLAUDE.md --create-dirs --mode 0644
+  incus file push "$AGENT_GUIDE" control/root/.config/opencode/AGENTS.md --create-dirs --mode 0644
   if ! incus exec control -n -T -- test -f /etc/opencode/env; then
     say "Creating the OpenCode server password"
     local env
