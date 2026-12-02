@@ -53,20 +53,49 @@ The test builds the default version and a simulated release that calls an Electr
 ## Installing on the Mac
 
 1. On the Mac, open the SSH port forward to the Personal Space, as [sftp.md](sftp.md) describes. Find the Personal Space's address with `incus exec control -- space list`.
-2. In ForkLift, connect to server `localhost`, port `2222`, user `root`, with your SSH key. Copy two files to your Mac's Downloads folder:
+2. In ForkLift, connect to server `localhost`, port `2222`, user `root`, with your SSH key. Copy three files to your Mac's Downloads folder:
    - the archive, `~/opencode-desktop/OpenCode-<version>-macos12-<arch>.tar.gz`;
-   - the install script, `desktop-app/install-mac` from the clone of this repo you built in.
+   - the install script, `desktop-app/install-mac` from the clone of this repo you built in;
+   - the connect script, `desktop-app/connect-mac` from the same clone.
 3. Quit OpenCode if it's running. In Terminal, run:
 
    ```sh
    bash ~/Downloads/install-mac ~/Downloads/OpenCode-2.2.3-macos12-arm64.tar.gz
    ```
 
-4. Open OpenCode from Applications.
+4. Connect the app to the Control Space before you open it, as the next section describes. Without that, the app tries to start its own server, which needs macOS 13, and shows a startup error.
 
 The script refuses an archive that `desktop-app/build` didn't produce: the file name must be `OpenCode-<version>-macos12-<arch>.tar.gz`, it must hold only `OpenCode.app`, and the app must report that OpenCode version, bundle Electron 43, be built for that architecture and include the remote-server patch. It also refuses an Apple Silicon build on an Intel Mac. It then clears the app's extended attributes (the quarantine flag among them), signs it with an ad-hoc identity (`codesign --sign -`) and replaces `/Applications/OpenCode.app`. It replaces only an earlier macOS 12 build: if `/Applications/OpenCode.app` bundles another Electron, such as the official app, it stops and asks you to move that app yourself. It doesn't need `sudo` when your user is an administrator; otherwise it asks you to run it again with `sudo`.
 
 An ad-hoc signature is valid only on this Mac and isn't notarized. Gatekeeper doesn't stop the app, because the script cleared the quarantine flag. Copying the installed app to another Mac brings the warnings back.
+
+## Connecting to the Control Space
+
+The app drives the OpenCode server in the Control Space, which listens only on the Control Space's own localhost, port 4096. It reaches it through an SSH port forward, so OpenCode stays off the internet.
+
+1. On the Mac, open the port forward. Leave this window open while you use the app:
+
+   ```sh
+   ssh -N -J owner@your-server -L 4096:127.0.0.1:4096 root@10.150.0.3
+   ```
+
+2. Run the connect script you copied with `install-mac`, once:
+
+   ```sh
+   bash ~/Downloads/connect-mac
+   ```
+
+   It asks for the OpenCode server password. Read it on the Host with `incus exec control -- cat /etc/opencode/env`.
+
+3. Open OpenCode from Applications.
+
+`connect-mac` checks that an OpenCode server answers on `http://127.0.0.1:4096` and accepts the password, then writes `remote-server.json` (readable only by you) in `~/Library/Application Support/ai.opencode.desktop/`. With that file the app uses that server and password and starts no server of its own, so you don't enter the address in the app. Run `connect-mac` again when the password changes, and quit and reopen OpenCode afterwards. If port 4096 is taken on the Mac, forward another local port (`-L 4097:127.0.0.1:4096`) and run `bash ~/Downloads/connect-mac 4097`.
+
+Sessions you start in the app run in the Control Space, so they also show in the web UI and in `opencode` in the Control Space.
+
+### Web UI fallback
+
+If the app won't install, launch or connect, use OpenCode's web UI over the same port forward: open <http://localhost:4096> in a browser and sign in with the user `opencode` and the same password. The web UI runs in your up-to-date browser, so it's also the safer choice once Electron 43 reaches its end of life in January 2027.
 
 ## Sources
 
