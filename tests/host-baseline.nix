@@ -17,6 +17,10 @@ let
     };
     config.Cmd = [ "/bin/httpd" "-f" "-p" "8080" "-h" "/www" ];
   };
+  probeTemplate = pkgs.writeText "probe.sh" ''
+    printf '#!/bin/sh\necho probe-%s\n' "$(date +%s%N)" > /usr/local/bin/template-tool
+    chmod 0755 /usr/local/bin/template-tool
+  '';
 in
 {
   name = "host-baseline";
@@ -496,7 +500,7 @@ in
 
     with subtest("an app container runs an OCI image with caps, the same network rules and clean deletion"):
         host.succeed("skopeo copy --insecure-policy --dest-tls-verify=false docker-archive:${appImage} docker://127.0.0.1:5000/test/web:1")
-        image_count = len(json.loads(host.succeed("incus image list --format json")))
+        image_count = len(json.loads(host.succeed("incus image list --project spaces --format json")))
         try:
             host.succeed("printf 'none\\n' | incus exec control -- space create app1 --kind app --image ${registry}/test/web:1 --cpu 1 --memory 256MiB --disk 1GiB --app-port 8080 --no-sleep")
         except Exception:
@@ -527,8 +531,8 @@ in
         assert gone("app1")
         host.wait_until_succeeds(f"! incus query /1.0/network-acls/space-isolation | grep -qF '\"{app_ip}\"'", timeout=60)
         assert leftovers("app1", app_ip) == [], leftovers("app1", app_ip)
-        host.wait_until_succeeds(f"test $(incus image list --format csv | wc -l) -eq {image_count}", timeout=240)
-        pool_volumes = host.succeed("incus storage volume list default --format csv -c n")
+        host.wait_until_succeeds(f"test $(incus image list --project spaces --format csv | wc -l) -eq {image_count}", timeout=240)
+        pool_volumes = host.succeed("incus storage volume list default --all-projects --format csv -c n")
         assert fingerprint not in pool_volumes, pool_volumes
 
     with subtest("a Scratch Space skips the backup question, refuses Previews and sleep, and is deleted when its Lease runs out unless used"):
@@ -598,6 +602,52 @@ in
             assert gone("tmp1") and leftovers("tmp1", tmp1_ip) == [], leftovers("tmp1", tmp1_ip)
         except Exception:
             print(host.execute("incus exec control -n -T -- journalctl -u scratch-expire --no-pager -n 50; incus exec control -n -T -- systemctl list-timers --all --no-pager")[1])
+            raise
+
+    def template_images():
+        images = json.loads(host.succeed("incus image list --project spaces --format json"))
+        return [i["fingerprint"] for i in images if any(a["name"] == "template/probe" for a in i["aliases"] or [])]
+
+    def from_template(name):
+        return space(f"create {name} --template probe --scratch --note templates --memory 512MiB --disk 3GiB")
+
+    with subtest("a Template is built once, cached, rebuilt weekly and removed once unused"):
+        host.succeed("incus file push ${probeTemplate} control/etc/space/templates/probe.sh")
+        _, unknown = host.execute("incus exec control -n -T -- space create tpl1 --template nope --no-sleep 2>&1")
+        assert "no Template named nope; available Templates: node, probe" in unknown, unknown
+        _, app = host.execute("incus exec control -n -T -- space create tpl1 --kind app --image busybox --template probe --no-sleep 2>&1")
+        assert "Templates are for system containers" in app, app
+        assert gone("tpl1")
+        try:
+            first = from_template("tpl1")
+            assert "Building Template probe" in first, first
+            second = from_template("tpl2")
+            assert "Building" not in second, second
+            cached = template_images()
+            assert len(cached) == 1, cached
+            old_tool = in_space("tpl1", "template-tool").strip()
+            assert old_tool.startswith("probe-") and in_space("tpl2", "template-tool").strip() == old_tool, old_tool
+            assert space_config("tpl2")["config"]["user.space.template"] == "probe"
+            assert "probe  cached " + cached[0][:12] in space("templates")
+            host.succeed("incus exec control -n -T -- systemctl start template-refresh.service")
+            rebuilt = template_images()
+            assert len(rebuilt) == 1 and rebuilt != cached, (cached, rebuilt)
+            assert cached[0] not in host.succeed("incus image list --all-projects --format csv -c f"), "old Template image kept"
+            assert in_space("tpl1", "template-tool").strip() == old_tool
+            from_template("tpl3")
+            new_tool = in_space("tpl3", "template-tool").strip()
+            assert new_tool.startswith("probe-") and new_tool != old_tool, (old_tool, new_tool)
+            for name in ("tpl1", "tpl2", "tpl3"):
+                space(f"stop {name}")
+            assert not [n for n in host.succeed("incus list --project spaces --format csv -c n").split() if n.startswith(("tpl", "build--"))]
+            host.succeed("incus project set spaces user.template.unused-after=1s")
+            time.sleep(3)
+            host.succeed("incus exec control -n -T -- systemctl start template-refresh.service")
+            assert template_images() == [], template_images()
+            assert "Removed Template probe" in host.succeed("incus exec control -n -T -- journalctl -u template-refresh --no-pager")
+            host.succeed("incus project unset spaces user.template.unused-after")
+        except Exception:
+            print(host.execute("incus exec control -n -T -- journalctl -u template-refresh --no-pager -n 80; incus image list --all-projects; incus list --all-projects")[1])
             raise
 
     with subtest("Control Space cannot change the Host, the Control Space or the Personal Space"):

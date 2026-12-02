@@ -69,6 +69,9 @@ let
       SPACE_COMMAND = "${../control-space/space}";
       SCRATCH_EXPIRE_SERVICE = "${../control-space/scratch-expire.service}";
       SCRATCH_EXPIRE_TIMER = "${../control-space/scratch-expire.timer}";
+      TEMPLATE_REFRESH_SERVICE = "${../control-space/template-refresh.service}";
+      TEMPLATE_REFRESH_TIMER = "${../control-space/template-refresh.timer}";
+      SPACE_TEMPLATES = "${../control-space/templates}";
       INCUS_LISTEN = "${bridgeAddress}:8443";
       CADDY = "${caddy}/bin/caddy";
       CADDY_UNIT = "${./edge/caddy.service}";
@@ -177,7 +180,7 @@ in
             name = "spaces";
             description = "App Virtual Spaces, managed from the Control Space";
             config = {
-              "features.images" = "false";
+              "features.images" = "true";
               "features.profiles" = "true";
               "features.storage.volumes" = "true";
               "restricted" = "true";

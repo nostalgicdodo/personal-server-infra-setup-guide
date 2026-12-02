@@ -41,6 +41,9 @@ ensure_image() {
     say "Importing the Virtual Space image $SPACE_IMAGE_ALIAS"
     incus image import "$SPACE_IMAGE_METADATA" "$SPACE_IMAGE_ROOTFS" --alias "$SPACE_IMAGE_ALIAS"
   fi
+  if ! incus image info "$SPACE_IMAGE_ALIAS" --project spaces >/dev/null 2>&1; then
+    incus image copy "$SPACE_IMAGE_ALIAS" local: --target-project spaces --copy-aliases
+  fi
 }
 
 ensure_service_space() {
@@ -75,7 +78,14 @@ ensure_control_access() {
   incus file push "$SCRATCH_EXPIRE_SERVICE" control/etc/systemd/system/scratch-expire.service
   incus file push "$SCRATCH_EXPIRE_TIMER" control/etc/systemd/system/scratch-expire.timer
   incus exec control -n -T -- systemctl daemon-reload
-  incus exec control -n -T -- systemctl enable --now scratch-expire.timer
+  incus file push "$TEMPLATE_REFRESH_SERVICE" control/etc/systemd/system/template-refresh.service
+  incus file push "$TEMPLATE_REFRESH_TIMER" control/etc/systemd/system/template-refresh.timer
+  incus exec control -n -T -- systemctl daemon-reload
+  incus exec control -n -T -- systemctl enable --now scratch-expire.timer template-refresh.timer
+  incus exec control -n -T -- rm -rf /etc/space/templates
+  for template in "$SPACE_TEMPLATES"/*.sh; do
+    incus file push "$template" "control/etc/space/templates/${template##*/}" --create-dirs --mode 0644
+  done
 
   incus exec control -- mkdir -p /root/.config/incus/servercerts
   if ! incus exec control -- test -f /root/.config/incus/client.crt; then

@@ -12,3 +12,4 @@ space create cache --kind app --image ghcr.io/owner/cache:1 --scratch --note "th
 - An app container gets the same caps, disk quota, network rules, Previews, Auto-Sleep and snapshots as a system container. Lasting spaces still ask for a backup policy.
 - It has no SSH server and no Owner key. Use `space exec NAME -- COMMAND` if the image has a shell.
 - `space list` shows each space's kind: `system` or `app`.
+- An app container can't use a [Template](templates.md); its image already holds its tools.

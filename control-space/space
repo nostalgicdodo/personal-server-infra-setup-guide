@@ -2,6 +2,8 @@
 """Virtual Space lifecycle command. Runs in the Control Space; Incus is the source of truth."""
 
 import argparse
+import calendar
+import fcntl
 import json
 import os
 import re
@@ -20,6 +22,10 @@ SPACE_NETWORK = "10.150.0."
 SPACE_HOSTS = range(100, 255)
 LAST_ADDRESS = "/var/lib/space/last-address"
 DOMAIN_FILE = "/etc/space/domain"
+TEMPLATE_DIR = "/etc/space/templates"
+TEMPLATE_PREFIX = "template/"
+TEMPLATE_LOCKS = "/var/lib/space"
+TEMPLATE_UNUSED_AFTER = "30d"
 SITE_NAME = re.compile(r"^(?!.*--)[a-z0-9][a-z0-9-]+[a-z0-9]$")
 SITE_PROJECT = re.compile(r"^[a-z0-9]+$")
 CLIENT_DOMAIN = re.compile(r"^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
@@ -30,6 +36,7 @@ HEALTH_PATH = re.compile(r"^/[A-Za-z0-9._~/?=&%-]*$")
 NAME_PATTERN = re.compile(r"^(?!.*--)[a-z][a-z0-9-]{0,61}[a-z0-9]$")
 OCI_REFERENCE = re.compile(r"^[a-z0-9][a-z0-9._/:-]*(@sha256:[a-f0-9]{64})?$")
 DURATION = re.compile(r"^([1-9][0-9]{0,5})([smh])$")
+LONG_DURATION = re.compile(r"^([1-9][0-9]{0,5})([smhd])$")
 MAX_LEASE = 24 * 3600
 SIZE = re.compile(r"^([0-9]+(?:\.[0-9]+)?)(B|[kMGTP]B|[KMGTP]iB)?$")
 SIZE_UNITS = {"": 1, "B": 1, **{f"{p}B": 1000 ** (i + 1) for i, p in enumerate("kMGTP")},
@@ -314,10 +321,124 @@ def oci_image(reference):
     return f"{remote}:{path}"
 
 
+def available_templates():
+    try:
+        return sorted(entry[:-3] for entry in os.listdir(TEMPLATE_DIR) if entry.endswith(".sh"))
+    except FileNotFoundError:
+        return []
+
+
+def check_template(args):
+    if args.template is None:
+        return
+    if args.kind == "app":
+        raise SpaceError("Templates are for system containers; an app container runs its own OCI image, so drop --template")
+    if args.image:
+        raise SpaceError("--template already picks the image; drop --image")
+    if args.template not in available_templates():
+        raise SpaceError(f"no Template named {args.template}; available Templates: {', '.join(available_templates()) or 'none'}")
+
+
+def cached_templates():
+    images = json.loads(incus("image", "list", "--format", "json"))
+    return {
+        alias["name"][len(TEMPLATE_PREFIX):]: image
+        for image in images
+        for alias in image.get("aliases") or []
+        if alias["name"].startswith(TEMPLATE_PREFIX)
+    }
+
+
+def timestamp(text):
+    try:
+        return calendar.timegm(time.strptime(text[:19], "%Y-%m-%dT%H:%M:%S"))
+    except (TypeError, ValueError):
+        return 0
+
+
+def last_used(image):
+    return max(timestamp(image.get("last_used_at")), int((image.get("properties") or {}).get("last_used", 0)))
+
+
+def build_template(name, used=None):
+    print(f"Building Template {name}", flush=True)
+    build = f"build--{name}"
+    if build in {space["name"] for space in all_spaces()}:
+        incus("delete", "--force", build)
+    ip = free_address()
+    incus("launch", DEFAULT_IMAGE, build, "-d", "root,size=10GiB", "-d", f"eth0,ipv4.address={ip}")
+    try:
+        pin_address(build, ip)
+        incus("file", "push", f"{TEMPLATE_DIR}/{name}.sh", f"{build}/root/template.sh")
+        incus("exec", build, "--", "sh", "-ec",
+              "sh -e /root/template.sh; rm -f /root/template.sh /etc/ssh/ssh_host_*; truncate -s 0 /etc/machine-id",
+              capture=False)
+        incus("stop", build)
+        published = incus("publish", build, "--compression", "zstd", f"template={name}",
+                          f"last_used={used if used is not None else int(time.time())}")
+    finally:
+        incus("delete", "--force", build)
+    fingerprint = re.search(r"[0-9a-f]{64}", published).group(0)
+    old = cached_templates().get(name)
+    if old:
+        incus("image", "alias", "delete", f"{TEMPLATE_PREFIX}{name}")
+    incus("image", "alias", "create", f"{TEMPLATE_PREFIX}{name}", fingerprint)
+    if old:
+        incus("image", "delete", old["fingerprint"])
+
+
+def template_image(name):
+    os.makedirs(TEMPLATE_LOCKS, exist_ok=True)
+    with open(f"{TEMPLATE_LOCKS}/template-{name}.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if name not in cached_templates():
+            build_template(name)
+    return f"{TEMPLATE_PREFIX}{name}"
+
+
+def unused_limit():
+    project = json.loads(incus("query", "/1.0/projects/spaces"))
+    limit = project["config"].get("user.template.unused-after") or TEMPLATE_UNUSED_AFTER
+    match = LONG_DURATION.match(limit)
+    if not match:
+        raise SpaceError(f"user.template.unused-after is {limit}; use a number and s, m, h or d, such as 30d")
+    return int(match.group(1)) * {"s": 1, "m": 60, "h": 3600, "d": 86400}[match.group(2)]
+
+
+def refresh_templates(_args):
+    limit = unused_limit()
+    failed = False
+    for name, image in sorted(cached_templates().items()):
+        used = last_used(image)
+        if name not in available_templates() or time.time() - used > limit:
+            incus("image", "delete", image["fingerprint"])
+            print(f"Removed Template {name}, unused since {time.strftime('%Y-%m-%d', time.gmtime(used))}")
+            continue
+        try:
+            with open(f"{TEMPLATE_LOCKS}/template-{name}.lock", "w") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                build_template(name, used)
+        except SpaceError as error:
+            failed = True
+            print(f"space: Template {name} kept its old image; the rebuild failed: {error}", file=sys.stderr)
+    if failed:
+        sys.exit(1)
+
+
+def list_templates(_args):
+    cached = cached_templates()
+    for name in available_templates():
+        image = cached.get(name)
+        state = f"cached {image['fingerprint'][:12]}" if image else "not built yet"
+        print(f"{name}  {state}")
+
+
 def launch(args, config, disk, ephemeral=False):
     app = args.kind == "app"
-    image = oci_image(args.image) if app else (args.image or DEFAULT_IMAGE)
+    image = oci_image(args.image) if app else template_image(args.template) if args.template else (args.image or DEFAULT_IMAGE)
     config = {**config, "user.space.kind": args.kind}
+    if args.template:
+        config["user.space.template"] = args.template
     flags = [item for key, value in config.items() for item in ("-c", f"{key}={value}")]
     ip = free_address()
     incus("launch", image, args.name, *(["--ephemeral"] if ephemeral else []), *flags,
@@ -334,6 +455,7 @@ def check_name(name):
 
 def create(args):
     check_name(args.name)
+    check_template(args)
     if args.scratch:
         create_scratch(args)
         return
@@ -689,6 +811,7 @@ def parser():
     create_cmd.add_argument("--kind", choices=("system", "app"), default="system",
                             help="system: a whole distribution (default); app: one OCI image run directly")
     create_cmd.add_argument("--image", help=f"system: Incus image (default {DEFAULT_IMAGE}); app: OCI image reference, such as postgres:18")
+    create_cmd.add_argument("--template", help="system container: start with a Template's tools installed, such as node")
     create_cmd.add_argument("--app-port", type=int, help="port the app listens on")
     create_cmd.add_argument("--service-port", type=int, help="make this a Shared Service Space that serves other spaces on this port")
     create_cmd.add_argument("--uses", action="append", default=[], metavar="SPACE", help="a Shared Service Space this space needs; repeat for more")
@@ -724,6 +847,10 @@ def parser():
             command.set_defaults(func=func, kind=kind)
 
     commands.add_parser("list", help="list Virtual Spaces").set_defaults(func=list_spaces)
+    templates_cmd = commands.add_parser("templates", help="list Templates, or rebuild them (run weekly by a timer)")
+    template_actions = templates_cmd.add_subparsers(dest="templates_command")
+    template_actions.add_parser("refresh", help="remove unused cached Templates and rebuild the rest").set_defaults(func=refresh_templates)
+    templates_cmd.set_defaults(func=list_templates)
     exec_cmd = commands.add_parser("exec", help="run a command in a space; restarts a Scratch Space's Lease")
     exec_cmd.add_argument("name")
     exec_cmd.add_argument("command", nargs=argparse.REMAINDER)
