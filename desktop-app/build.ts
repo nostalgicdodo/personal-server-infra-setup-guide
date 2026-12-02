@@ -8,6 +8,7 @@ import { parseArgs } from "node:util"
 const ELECTRON_MAJOR = 43
 const ELECTRON_END_OF_LIFE = new Date("2027-01-01T00:00:00Z")
 const MIN_MACOS = "12.0"
+const PATCH_BASE = "2.2.3"
 const ARCHES = { arm64: "arm64", "apple-silicon": "arm64", x64: "x64", intel: "x64" } as const
 const CLI_PACKAGES = { arm64: "cli-darwin-arm64", x64: "cli-darwin-x64-baseline" } as const
 const MACHO_CPU = { arm64: 0x0100000c, x64: 0x01000007 } as const
@@ -84,16 +85,17 @@ function pinElectron(source: string, electron: string) {
   }
 }
 
-async function applies(source: string, patch: string) {
-  return (await $`git -C ${source} apply --check ${patch}`.quiet().nothrow()).exitCode === 0
+async function applyThreeWay(source: string, patch: string) {
+  return (await $`git -C ${source} apply -3 ${patch}`.nothrow()).exitCode === 0
 }
 
 async function applyPatches(source: string, version: string) {
-  const clipboard = path.join(patchDir, "electron-43-clipboard.patch")
-  if (await applies(source, clipboard)) {
-    await $`git -C ${source} apply ${clipboard}`
+  if (version !== PATCH_BASE) await $`git -C ${source} fetch --quiet --depth 1 origin tag v${PATCH_BASE}`.nothrow()
+
+  if (await applyThreeWay(source, path.join(patchDir, "electron-43-clipboard.patch"))) {
     console.log("applied electron-43-clipboard.patch")
   } else {
+    await $`git -C ${source} reset --quiet --hard`
     console.log("electron-43-clipboard.patch doesn't apply; the Electron 43 type check decides")
   }
 
@@ -102,10 +104,11 @@ async function applyPatches(source: string, version: string) {
     console.log("OpenCode already reads remote-server.json; remote-server.patch not needed")
     return
   }
-  const remote = path.join(patchDir, "remote-server.patch")
-  if (!(await applies(source, remote)))
-    fail(`remote-server.patch doesn't apply to OpenCode ${version}. Redo it for this release (see docs/opencode-desktop.md).`)
-  await $`git -C ${source} apply ${remote}`
+  if (!(await applyThreeWay(source, path.join(patchDir, "remote-server.patch"))))
+    fail(
+      `remote-server.patch doesn't apply to OpenCode ${version}; its conflicts are marked in ${background}. ` +
+        "Resolve them there and save `git diff` of that file as the new patch (see docs/opencode-desktop.md).",
+    )
   console.log("applied remote-server.patch")
 }
 
@@ -226,9 +229,9 @@ async function main() {
   if (packageManager !== `bun@${Bun.version}`) console.log(`note: OpenCode ${version} expects ${packageManager}, running bun ${Bun.version}`)
 
   const electron = await latestElectron()
-  step(`Pinning Electron ${electron}`)
-  pinElectron(source, electron)
+  step(`Patching OpenCode and pinning Electron ${electron}`)
   await applyPatches(source, version)
+  pinElectron(source, electron)
 
   step("Installing dependencies")
   await $`bun install --os=linux --os=darwin --cpu=${process.arch} --cpu=${arch}`.cwd(source)
