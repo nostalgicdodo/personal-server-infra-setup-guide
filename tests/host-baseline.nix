@@ -165,7 +165,16 @@ in
         assert space_state() == first, f"{first}\n!=\n{space_state()}"
 
     with subtest("the Control Space has OpenCode on localhost only, Claude Code, and a deploy key that stays inside"):
+        guides = ["/root/.claude/CLAUDE.md", "/root/.config/opencode/AGENTS.md"]
+        host.succeed(f"incus exec control -n -T -- sh -c 'echo stale | tee {' '.join(guides)}'")
         out = host.succeed("server-bootstrap 2>&1")
+        guide = host.succeed("cat ${../control-space/agent-guide.md}")
+        for path in guides:
+            assert host.succeed(f"incus exec control -n -T -- cat {path}") == guide, path
+        assert len(guide.splitlines()) <= 60 and not re.search(r" --(?!help)", guide), guide
+        usage = host.succeed("incus exec control -n -T -- space --help")
+        for command in set(re.findall(r"`space (\w+)", guide)):
+            assert re.search(rf"^    {command}\b", usage, re.M), (command, usage)
         public = host.succeed("incus exec control -n -T -- cat /root/.ssh/deploy_key.pub").strip()
         assert public.startswith("ssh-ed25519 ") and public in out, out
         assert "PRIVATE KEY" not in out, out
