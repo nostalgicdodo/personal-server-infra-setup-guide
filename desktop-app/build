@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Builds the OpenCode desktop app for macOS 12 in the Personal Space. Usage: ./build --arch arm64|x64 [--version X.Y.Z] [--out DIR]
+set -euo pipefail
+
+BUN_VERSION=1.4.4
+
+if [ -e /etc/NIXOS ] || [ -e /etc/opencode/env ]; then
+  echo "build: run this in the Personal Space, not on the Host or in the Control Space" >&2
+  exit 1
+fi
+
+for tool in git curl tar unzip; do
+  command -v "$tool" >/dev/null || { echo "build: needs $tool (sudo apt install $tool)" >&2; exit 1; }
+done
+
+if ! command -v bun >/dev/null; then
+  bun_dir="$HOME/.cache/opencode-desktop/bun-$BUN_VERSION"
+  if [ ! -x "$bun_dir/bun" ]; then
+    case "$(uname -m)" in x86_64) bun_arch=x64 ;; aarch64) bun_arch=aarch64 ;; *) echo "build: unsupported CPU $(uname -m)" >&2; exit 1 ;; esac
+    mkdir -p "$bun_dir"
+    curl -fsSL "https://github.com/oven-sh/bun/releases/download/bun-v$BUN_VERSION/bun-linux-$bun_arch.zip" -o "$bun_dir/bun.zip"
+    unzip -qjo "$bun_dir/bun.zip" -d "$bun_dir"
+    rm "$bun_dir/bun.zip"
+  fi
+  PATH="$bun_dir:$PATH"
+fi
+
+exec bun "$(dirname "$0")/build.ts" "$@"

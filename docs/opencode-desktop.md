@@ -25,6 +25,31 @@ Spec #13 builds an unsigned OpenCode desktop app that runs on macOS 12 Monterey 
 - Apply both patches before building, and treat a failing Electron 43 type check (`tsc -b` in `packages/desktop`) as "the pin reached its limit".
 - `ghostty-web` is a GitHub dependency. It downloads normally in the Personal Space. The spike's container couldn't fetch GitHub tarballs, so it used a local clone.
 
+## Building the app
+
+Run this in the Personal Space, in a clone of this repo:
+
+```sh
+desktop-app/build --arch arm64          # Apple Silicon
+desktop-app/build --arch x64            # Intel
+desktop-app/build --arch arm64 --version 2.4.3 --out ~/builds
+```
+
+- `--arch` is required: `arm64` (or `apple-silicon`) or `x64` (or `intel`).
+- `--version` defaults to the OpenCode version this repo installs in the Control Space, read from `host/incus.nix`, so the app matches the server.
+- The result is one unsigned archive, `~/opencode-desktop/OpenCode-<version>-macos12-<arch>.tar.gz` unless `--out` says otherwise. Copy it to the Mac over SFTP (see [sftp.md](sftp.md)).
+- It needs `git`, `curl`, `tar` and `unzip`. It downloads Bun 1.4.4 into `~/.cache/opencode-desktop/` when `bun` isn't installed, and builds in that folder, which it deletes after a successful build. A build takes about 5 minutes and 3 GB of disk. It refuses to run on the Host or in the Control Space.
+
+The build clones the OpenCode release, pins every `electron` dependency to the newest Electron 43 on npm, applies the clipboard patch when it applies and the remote-server patch unless OpenCode already reads `remote-server.json`, and installs dependencies for Linux and the target Mac. It then type-checks OpenCode's desktop code against Electron 43, packs the app with OpenCode's own build, and checks the result: `LSMinimumSystemVersion` and the Mach-O minimums of the app and its Electron framework must be 12.0 or lower, the framework must be Electron 43.x, and both binaries must be built for the chosen architecture.
+
+When it fails:
+
+- **"needs Electron 44 or newer: the Electron 43 pin reached its limit"**: this OpenCode release uses Electron APIs that Electron 43 lacks. Build an older release with `--version`, or use the OpenCode web UI over the SSH port forward.
+- **"remote-server.patch doesn't apply"**: OpenCode changed the code the patch touches (as 2.4.3 did). Redo the patch against that release and commit it to `desktop-app/patches/`.
+- **"Electron 43 reached its end of life"** is a warning, printed on every run from January 2027: Electron 43 gets no more security fixes, so point the app only at your own server or use the web UI.
+
+The test builds the default version and a simulated release that calls an Electron 44 API. It takes about 5 minutes with a warm cache, and runs by hand, not in CI: `cd desktop-app && bun test --timeout 1800000`. Set `OPENCODE_REPO` to a local OpenCode clone to build from it instead of GitHub.
+
 ## Sources
 
 - OpenCode v2.2.3 source: `packages/desktop/package.json`, `electron-builder.config.ts`, `script/pack.ts`, `src/main/service/background-service.ts`, `src/main/windows/security.ts` (`wireRendererHeaders`), `src/main/files/index.ts`, `packages/server/src/cors.ts`.
