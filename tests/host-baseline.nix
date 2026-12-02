@@ -4,6 +4,23 @@ let
   keys = import "${pkgs.path}/nixos/tests/ssh-keys.nix" pkgs;
   ramMiB = 4096;
   diskGiB = 16;
+  registry = "10.150.0.1:5000";
+  appImage = pkgs.dockerTools.buildImage {
+    name = "web";
+    tag = "1";
+    copyToRoot = pkgs.buildEnv {
+      name = "web-root";
+      paths = [
+        pkgs.busybox
+        (pkgs.writeTextDir "www/index.html" "app-page\n")
+      ];
+    };
+    config.Cmd = [ "/bin/httpd" "-f" "-p" "8080" "-h" "/www" ];
+  };
+  probeTemplate = pkgs.writeText "probe.sh" ''
+    printf '#!/bin/sh\necho probe-%s\n' "$(date +%s%N)" > /usr/local/bin/template-tool
+    chmod 0755 /usr/local/bin/template-tool
+  '';
 in
 {
   name = "host-baseline";
@@ -25,6 +42,7 @@ in
         ownerPublicKeys = [ keys.snakeOilPublicKey ];
         inherit ramMiB;
         inherit diskGiB;
+        scratchRamBudgetMiB = 5120;
       };
 
       virtualisation.memorySize = ramMiB;
@@ -34,7 +52,20 @@ in
       users.users.root.openssh.authorizedKeys.keys = [ keys.snakeOilPublicKey ];
       users.users.${config.server.ownerUser}.initialPassword = "correct-horse";
 
-      environment.systemPackages = [ pkgs.socat ];
+      environment.systemPackages = [
+        pkgs.socat
+        pkgs.skopeo
+      ];
+      services.dockerRegistry = {
+        enable = true;
+        listenAddress = "0.0.0.0";
+        port = 5000;
+      };
+      environment.etc."containers/registries.conf".text = ''
+        [[registry]]
+        location = "${registry}"
+        insecure = true
+      '';
       system.autoUpgrade.enable = pkgs.lib.mkForce false;
     };
 
@@ -134,7 +165,16 @@ in
         assert space_state() == first, f"{first}\n!=\n{space_state()}"
 
     with subtest("the Control Space has OpenCode on localhost only, Claude Code, and a deploy key that stays inside"):
+        guides = ["/root/.claude/CLAUDE.md", "/root/.config/opencode/AGENTS.md"]
+        host.succeed(f"incus exec control -n -T -- sh -c 'echo stale | tee {' '.join(guides)}'")
         out = host.succeed("server-bootstrap 2>&1")
+        guide = host.succeed("cat ${../control-space/agent-guide.md}")
+        for path in guides:
+            assert host.succeed(f"incus exec control -n -T -- cat {path}") == guide, path
+        assert len(guide.splitlines()) <= 60 and not re.search(r" --(?!help)", guide), guide
+        usage = host.succeed("incus exec control -n -T -- space --help")
+        for command in set(re.findall(r"`space (\w+)", guide)):
+            assert re.search(rf"^    {command}\b", usage, re.M), (command, usage)
         public = host.succeed("incus exec control -n -T -- cat /root/.ssh/deploy_key.pub").strip()
         assert public.startswith("ssh-ed25519 ") and public in out, out
         assert "PRIVATE KEY" not in out, out
@@ -190,9 +230,9 @@ in
         host.wait_until_succeeds("test $(incus list --project spaces -c 4 --format csv | grep -c 10.150.0.) -ge 2", timeout=180)
         listing = space("list")
         rows = {line.split()[0]: line.split() for line in listing.splitlines()[1:]}
-        assert rows["web1"][:8] == ["web1", "Running", "1", "512MiB", "300", "2GiB", "on", "before-change,nightly:7d,provider"], listing
-        assert re.fullmatch(r"10\.150\.0\.\d+", rows["web1"][8]), listing
-        assert rows["web2"][7] == "none", listing
+        assert rows["web1"][:9] == ["web1", "system", "Running", "1", "512MiB", "300", "2GiB", "on", "before-change,nightly:7d,provider"], listing
+        assert re.fullmatch(r"10\.150\.0\.\d+", rows["web1"][9]), listing
+        assert rows["web2"][8] == "none", listing
 
     with subtest("stop keeps data and frees CPU and RAM; start brings it back"):
         in_space("web1", "echo kept > /root/marker")
@@ -205,7 +245,7 @@ in
 
     with subtest("Owner moves a file to and from a space over SFTP through a port forward via the Host"):
         host.wait_until_succeeds("incus list web1 --project spaces -c 4 --format csv | grep -q 10.150.0.", timeout=120)
-        web1_ip = next(line.split()[8] for line in space("list").splitlines() if line.startswith("web1 "))
+        web1_ip = next(line.split()[9] for line in space("list").splitlines() if line.startswith("web1 "))
         client.succeed(f"ssh -n -f -N -o ExitOnForwardFailure=yes -o BatchMode=yes {ssh_opts} -i /root/id -L 2222:{web1_ip}:22 owner@host >/dev/null 2>&1")
         client.succeed("echo round-trip > /tmp/up.txt")
         client.succeed("printf 'put /tmp/up.txt /root/up.txt\\nget /root/up.txt /tmp/down.txt\\n' > /tmp/sftp-batch")
@@ -442,7 +482,7 @@ in
             db_ready = entered("db", "ActiveEnterTimestampMonotonic")
             c1_started = entered("c1", "ActiveEnterTimestampMonotonic")
             assert 0 < db_ready <= c1_started, (db_ready, c1_started)
-            assert reach("c1", db_ip, 5000)
+            host.wait_until_succeeds(f"timeout -s KILL 30 incus exec c1 --project spaces -n -T -- timeout 5 bash -c '</dev/tcp/{db_ip}/5000'", timeout=60)
         except Exception:
             diagnose("db")
             diagnose("c1")
@@ -467,7 +507,44 @@ in
             ["acl"] if f'"{ip}"' in host.succeed("incus query /1.0/network-acls/space-isolation") else []
         )
 
-    with subtest("a Scratch Space skips the backup question, refuses Previews and sleep, and is deleted when its Lease runs out unless used"):
+    with subtest("an app container runs an OCI image with caps, the same network rules and clean deletion"):
+        host.succeed("skopeo copy --insecure-policy --dest-tls-verify=false docker-archive:${appImage} docker://127.0.0.1:5000/test/web:1")
+        image_count = len(json.loads(host.succeed("incus image list --project spaces --format json")))
+        try:
+            host.succeed("printf 'none\\n' | incus exec control -- space create app1 --kind app --image ${registry}/test/web:1 --cpu 1 --memory 256MiB --disk 1GiB --app-port 8080 --no-sleep")
+        except Exception:
+            print(host.execute("journalctl -u incus -n 60 --no-pager; incus image list")[1])
+            raise
+        app = space_config("app1")
+        assert (app["config"].get("image.type"), app["config"]["user.space.kind"]) == ("oci", "app"), app["config"]
+        assert (app["config"]["limits.cpu"], app["config"]["limits.memory"]) == ("1", "256MiB"), app["config"]
+        assert app["expanded_devices"]["eth0"]["security.acls"] == "space-isolation", app["expanded_devices"]
+        assert app["expanded_devices"]["root"]["size"] == "1GiB", app["expanded_devices"]
+        app_ip = ip_of("app1")
+        try:
+            host.wait_until_succeeds(f"incus list app1 --project spaces -c 4 --format csv | grep -qF {app_ip}", timeout=120)
+            assert in_space("app1", "cat /sys/fs/cgroup/memory.max").strip() == str(256 * 1024 * 1024)
+            assert in_space("app1", "nproc").strip() == "1"
+            rows = {line.split()[0]: line.split() for line in space("list").splitlines()[1:]}
+            assert (rows["app1"][1], rows["web2"][1]) == ("app", "system"), rows
+            app_preview = "demo-3--shop.previews.test.invalid"
+            space("preview add app1 demo-3 shop --password app")
+            client.wait_until_succeeds(f"curl -sk -m 10 --resolve {app_preview}:443:{host_ip} -u preview:app https://{app_preview}/ | grep -q app-page", timeout=180)
+            host.wait_until_succeeds(f"incus exec edge -n -T -- curl -s -m 5 http://{app_ip}:8080/ | grep -q app-page", timeout=60)
+            assert not reach("web2", app_ip, 8080)
+        except Exception:
+            diagnose("app1")
+            raise
+        fingerprint = app["config"]["volatile.base_image"]
+        space("delete app1")
+        assert gone("app1")
+        host.wait_until_succeeds(f"! incus query /1.0/network-acls/space-isolation | grep -qF '\"{app_ip}\"'", timeout=60)
+        assert leftovers("app1", app_ip) == [], leftovers("app1", app_ip)
+        host.wait_until_succeeds(f"test $(incus image list --project spaces --format csv | wc -l) -eq {image_count}", timeout=240)
+        pool_volumes = host.succeed("incus storage volume list default --all-projects --format csv -c n")
+        assert fingerprint not in pool_volumes, pool_volumes
+
+    with subtest("a Scratch Space skips the backup question, refuses Previews and sleep, takes a live Boost and copies from another space, and is deleted when its Lease runs out unless used"):
         host.succeed(
             "incus exec control -n -T -- sh -c 'mkdir -p /etc/systemd/system/scratch-expire.timer.d"
             " && printf \"[Timer]\\nOnActiveSec=10s\\nOnUnitActiveSec=\\nOnUnitActiveSec=10s\\n\" > /etc/systemd/system/scratch-expire.timer.d/test.conf"
@@ -486,15 +563,26 @@ in
         ):
             host.fail(f"incus exec control -n -T -- space {bad}")
         try:
-            assert space("create tmp2 --scratch --lease 60s --note 'idle trial'").splitlines()[0] == "tmp2"
+            _, too_big = host.execute("incus exec control -n -T -- space create tmp3 --scratch --note x --memory 1GiB 2>&1")
+            assert re.search(r"20\.0GiB disk.*5120MiB RAM left of their 5120MiB budget and the storage pool has [0-9.]+GiB disk free", too_big), too_big
+            assert gone("tmp3")
+            assert space("create tmp2 --scratch --disk 3GiB --lease 60s --note 'idle trial'").splitlines()[0] == "tmp2"
             tmp2 = space_config("tmp2")
             assert tmp2["ephemeral"], tmp2
-            assert (tmp2["config"]["limits.cpu"], tmp2["config"]["limits.memory"], tmp2["expanded_devices"]["root"]["size"]) == ("2", "4GiB", "20GiB"), tmp2
+            assert "limits.cpu" not in tmp2["config"], tmp2
+            assert (tmp2["config"]["limits.cpu.allowance"], tmp2["config"]["limits.memory"]) == ("200ms/100ms", "4GiB"), tmp2
             tmp2_ip = ip_of("tmp2")
             out = space("create tmp1 --scratch --memory 512MiB --disk 2GiB --lease 60s --note 'thread 29'")
             created = time.time()
             assert out.splitlines() == ["tmp1", "Run commands: space exec tmp1 -- COMMAND", "Copy files in: space push tmp1 LOCAL_PATH SPACE_PATH"], out
             tmp1_ip = ip_of("tmp1")
+            _, over = host.execute("incus exec control -n -T -- space create tmp3 --scratch --note x --memory 1GiB --disk 1GiB 2>&1")
+            assert "512MiB RAM left of their 5120MiB budget" in over and "Ask for less" in over, over
+            assert gone("tmp3")
+            host.fail("incus exec control -n -T -- space set tmp1 --memory 2GiB")
+            space("create tmp3 --scratch --note 'third fits' --memory 512MiB --disk 2GiB")
+            space("stop tmp3")
+            assert gone("tmp3")
             row = next(line for line in space("list").splitlines() if line.startswith("tmp1 "))
             assert re.search(r"\s[01]m\s+thread 29$", row), row
             host.fail("incus exec control -n -T -- test -e /etc/systemd/system/space-tmp1.service")
@@ -512,17 +600,80 @@ in
             host.wait_until_succeeds(f"timeout 5 bash -c '</dev/tcp/{tmp1_ip}/7000'", timeout=30)
             space("start web2")
             host.wait_until_succeeds(f"timeout -s KILL 30 incus exec web2 --project spaces -n -T -- timeout 5 bash -c '</dev/tcp/{client_ip}/9000'", timeout=120)
+            trial_pid = space("exec tmp1 -- systemctl show -P MainPID trial").strip()
+            space("boost tmp1 --memory 1GiB --for 10m")
+            host.fail("incus exec control -n -T -- space boost tmp1 --memory 64GiB --for 1m")
+            space("boost tmp1 --memory 768MiB --cpu 3 --for 30s")
+            boosted = space_config("tmp1")["config"]
+            assert (boosted["limits.memory"], boosted["limits.cpu.allowance"]) == ("768MiB", "300ms/100ms"), boosted
+            assert space("exec tmp1 -- cat /sys/fs/cgroup/memory.max").strip() == str(768 * 1024 * 1024)
+            space("exec web2 -- sh -c 'mkdir -p /srv/build/lib && echo built > /srv/build/lib/out'")
+            lease_before = space_config("tmp1")["config"]["user.space.lease-until"]
+            time.sleep(2)
+            assert "Copied" in space("copy web2:/srv/build tmp1:/opt")
+            assert space("exec tmp1 -- cat /opt/build/lib/out").strip() == "built"
+            assert space_config("tmp1")["config"]["user.space.lease-until"] > lease_before
             assert not reach("web2", tmp1_ip, 7000)
             while time.time() < created + 100:
                 space("exec tmp1 -- true")
                 time.sleep(10)
             assert not gone("tmp1")
+            host.wait_until_succeeds("! incus config get tmp1 user.space.boost-until --project spaces | grep -q .", timeout=45)
+            ended = space_config("tmp1")["config"]
+            assert (ended["limits.memory"], ended["limits.cpu.allowance"], "user.space.boost-until" in ended) == ("512MiB", "200ms/100ms", False), ended
+            assert space("exec tmp1 -- systemctl show -P MainPID trial").strip() == trial_pid
             host.wait_until_succeeds("! incus list --project spaces --format csv -c n | grep -qx tmp2", timeout=60)
             assert leftovers("tmp2", tmp2_ip) == [], leftovers("tmp2", tmp2_ip)
             space("stop tmp1")
             assert gone("tmp1") and leftovers("tmp1", tmp1_ip) == [], leftovers("tmp1", tmp1_ip)
         except Exception:
             print(host.execute("incus exec control -n -T -- journalctl -u scratch-expire --no-pager -n 50; incus exec control -n -T -- systemctl list-timers --all --no-pager")[1])
+            raise
+
+    def template_images():
+        images = json.loads(host.succeed("incus image list --project spaces --format json"))
+        return [i["fingerprint"] for i in images if any(a["name"] == "template/probe" for a in i["aliases"] or [])]
+
+    def from_template(name):
+        return space(f"create {name} --template probe --scratch --note templates --memory 512MiB --disk 3GiB")
+
+    with subtest("a Template is built once, cached, rebuilt weekly and removed once unused"):
+        host.succeed("incus file push ${probeTemplate} control/etc/space/templates/probe.sh")
+        _, unknown = host.execute("incus exec control -n -T -- space create tpl1 --template nope --no-sleep 2>&1")
+        assert "no Template named nope; available Templates: node, probe" in unknown, unknown
+        _, app = host.execute("incus exec control -n -T -- space create tpl1 --kind app --image busybox --template probe --no-sleep 2>&1")
+        assert "Templates are for system containers" in app, app
+        assert gone("tpl1")
+        try:
+            first = from_template("tpl1")
+            assert "Building Template probe" in first, first
+            second = from_template("tpl2")
+            assert "Building" not in second, second
+            cached = template_images()
+            assert len(cached) == 1, cached
+            old_tool = in_space("tpl1", "template-tool").strip()
+            assert old_tool.startswith("probe-") and in_space("tpl2", "template-tool").strip() == old_tool, old_tool
+            assert space_config("tpl2")["config"]["user.space.template"] == "probe"
+            assert "probe  cached " + cached[0][:12] in space("templates")
+            host.succeed("incus exec control -n -T -- systemctl start template-refresh.service")
+            rebuilt = template_images()
+            assert len(rebuilt) == 1 and rebuilt != cached, (cached, rebuilt)
+            assert cached[0] not in host.succeed("incus image list --all-projects --format csv -c f"), "old Template image kept"
+            assert in_space("tpl1", "template-tool").strip() == old_tool
+            from_template("tpl3")
+            new_tool = in_space("tpl3", "template-tool").strip()
+            assert new_tool.startswith("probe-") and new_tool != old_tool, (old_tool, new_tool)
+            for name in ("tpl1", "tpl2", "tpl3"):
+                space(f"stop {name}")
+            assert not [n for n in host.succeed("incus list --project spaces --format csv -c n").split() if n.startswith(("tpl", "build--"))]
+            host.succeed("incus project set spaces user.template.unused-after=1s")
+            time.sleep(3)
+            host.succeed("incus exec control -n -T -- systemctl start template-refresh.service")
+            assert template_images() == [], template_images()
+            assert "Removed Template probe" in host.succeed("incus exec control -n -T -- journalctl -u template-refresh --no-pager")
+            host.succeed("incus project unset spaces user.template.unused-after")
+        except Exception:
+            print(host.execute("incus exec control -n -T -- journalctl -u template-refresh --no-pager -n 80; incus image list --all-projects; incus list --all-projects")[1])
             raise
 
     with subtest("Control Space cannot change the Host, the Control Space or the Personal Space"):

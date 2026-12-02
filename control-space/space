@@ -2,6 +2,8 @@
 """Virtual Space lifecycle command. Runs in the Control Space; Incus is the source of truth."""
 
 import argparse
+import calendar
+import fcntl
 import json
 import os
 import re
@@ -9,6 +11,7 @@ import secrets
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -20,6 +23,10 @@ SPACE_NETWORK = "10.150.0."
 SPACE_HOSTS = range(100, 255)
 LAST_ADDRESS = "/var/lib/space/last-address"
 DOMAIN_FILE = "/etc/space/domain"
+TEMPLATE_DIR = "/etc/space/templates"
+TEMPLATE_PREFIX = "template/"
+TEMPLATE_LOCKS = "/var/lib/space"
+TEMPLATE_UNUSED_AFTER = "30d"
 SITE_NAME = re.compile(r"^(?!.*--)[a-z0-9][a-z0-9-]+[a-z0-9]$")
 SITE_PROJECT = re.compile(r"^[a-z0-9]+$")
 CLIENT_DOMAIN = re.compile(r"^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
@@ -28,9 +35,20 @@ UNIT_DIR = "/etc/systemd/system"
 SLEEP_AFTER = re.compile(r"^[1-9][0-9]{0,4}[smh]$")
 HEALTH_PATH = re.compile(r"^/[A-Za-z0-9._~/?=&%-]*$")
 NAME_PATTERN = re.compile(r"^(?!.*--)[a-z][a-z0-9-]{0,61}[a-z0-9]$")
+OCI_REFERENCE = re.compile(r"^[a-z0-9][a-z0-9._/:-]*(@sha256:[a-f0-9]{64})?$")
 DURATION = re.compile(r"^([1-9][0-9]{0,5})([smh])$")
+LONG_DURATION = re.compile(r"^([1-9][0-9]{0,5})([smhd])$")
 MAX_LEASE = 24 * 3600
+SIZE = re.compile(r"^([0-9]+(?:\.[0-9]+)?)(B|[kMGTP]B|[KMGTP]iB)?$")
+SIZE_UNITS = {"": 1, "B": 1, **{f"{p}B": 1000 ** (i + 1) for i, p in enumerate("kMGTP")},
+              **{f"{p}iB": 1024 ** (i + 1) for i, p in enumerate("KMGTP")}}
+MiB = 1024 ** 2
+GiB = 1024 ** 3
 LEASE_REFRESH = 60
+BOOST_UNTIL = "user.space.boost-until"
+BOOST_ORIGINAL = "user.space.boost-original."
+UNSET = "unset"
+NO_CAP = "none"
 DEFAULT_BACKUP = {"before-change": "yes", "nightly-keep-days": "7", "provider": "yes"}
 NO_BACKUP = {"before-change": "no", "nightly-keep-days": "0", "provider": "no"}
 BACKUP_PROMPT = (
@@ -109,18 +127,50 @@ def snapshot_before_change(space, action):
     print(f"Snapshot {name} taken before {action}")
 
 
+def size_bytes(size, what):
+    match = SIZE.match(size or "")
+    if not match:
+        raise SpaceError(f"{what} is a size such as 512MiB or 20GiB")
+    return int(float(match.group(1)) * SIZE_UNITS[match.group(2) or ""])
+
+
+def cpu_allowance(cpus):
+    return f"{cpus * 100}ms/100ms"
+
+
+def check_scratch_room(name, memory, disk):
+    project = json.loads(incus("query", "/1.0/projects/spaces"))
+    budget = int(project["config"]["user.scratch.ram-budget-mib"]) * MiB
+    used = sum(size_bytes(space["config"].get("limits.memory"), "--memory") for space in all_spaces() if is_scratch(space))
+    pool = json.loads(incus("query", "/1.0/storage-pools/default/resources"))["space"]
+    ram_free = max(budget - used, 0)
+    disk_free = max(pool["total"] - pool.get("used", 0), 0)
+    if used + memory <= budget and disk <= disk_free:
+        return
+    raise SpaceError(
+        f"no room for {name}: it asks for {memory // MiB}MiB RAM and {disk / GiB:.1f}GiB disk, "
+        f"but Scratch Spaces have {ram_free // MiB}MiB RAM left of their {budget // MiB}MiB budget "
+        f"and the storage pool has {disk_free / GiB:.1f}GiB disk free. "
+        "Ask for less with --memory or --disk, reuse a Scratch Space, or wait for one to end"
+    )
+
+
 def is_scratch(space):
     return bool(space.get("ephemeral"))
 
 
-def lease_seconds(lease):
-    match = DURATION.match(lease or "")
+def duration_seconds(value, what):
+    match = DURATION.match(value or "")
     if not match:
-        raise SpaceError("a Lease is a number and s, m or h, such as 90m")
+        raise SpaceError(f"a {what} is a number and s, m or h, such as 90m")
     seconds = int(match.group(1)) * {"s": 1, "m": 60, "h": 3600}[match.group(2)]
     if seconds > MAX_LEASE:
-        raise SpaceError("a Lease can be at most 24 hours")
+        raise SpaceError(f"a {what} can be at most 24 hours")
     return seconds
+
+
+def lease_seconds(lease):
+    return duration_seconds(lease, "Lease")
 
 
 def lease_until(lease):
@@ -269,6 +319,144 @@ def pin_address(name, ip):
           " && chmod 600 /etc/netplan/10-incus.yaml && netplan apply")
 
 
+def oci_image(reference):
+    if not reference or not OCI_REFERENCE.match(reference):
+        raise SpaceError("an app container needs --image with an OCI image reference, such as postgres:18 or ghcr.io/owner/app:1")
+    first, slash, rest = reference.partition("/")
+    registry, path = (first, rest) if slash and ("." in first or ":" in first or first == "localhost") else ("docker.io", reference)
+    remote = "oci-" + re.sub(r"[^a-z0-9]+", "-", registry).strip("-")
+    if remote not in json.loads(incus("remote", "list", "--format", "json")):
+        incus("remote", "add", remote, f"https://{registry}", "--protocol=oci", "--public")
+    return f"{remote}:{path}"
+
+
+def available_templates():
+    try:
+        return sorted(entry[:-3] for entry in os.listdir(TEMPLATE_DIR) if entry.endswith(".sh"))
+    except FileNotFoundError:
+        return []
+
+
+def check_template(args):
+    if args.template is None:
+        return
+    if args.kind == "app":
+        raise SpaceError("Templates are for system containers; an app container runs its own OCI image, so drop --template")
+    if args.image:
+        raise SpaceError("--template already picks the image; drop --image")
+    if args.template not in available_templates():
+        raise SpaceError(f"no Template named {args.template}; available Templates: {', '.join(available_templates()) or 'none'}")
+
+
+def cached_templates():
+    images = json.loads(incus("image", "list", "--format", "json"))
+    return {
+        alias["name"][len(TEMPLATE_PREFIX):]: image
+        for image in images
+        for alias in image.get("aliases") or []
+        if alias["name"].startswith(TEMPLATE_PREFIX)
+    }
+
+
+def timestamp(text):
+    try:
+        return calendar.timegm(time.strptime(text[:19], "%Y-%m-%dT%H:%M:%S"))
+    except (TypeError, ValueError):
+        return 0
+
+
+def last_used(image):
+    return max(timestamp(image.get("last_used_at")), int((image.get("properties") or {}).get("last_used", 0)))
+
+
+def build_template(name, used=None):
+    print(f"Building Template {name}", flush=True)
+    build = f"build--{name}"
+    if build in {space["name"] for space in all_spaces()}:
+        incus("delete", "--force", build)
+    ip = free_address()
+    incus("launch", DEFAULT_IMAGE, build, "-d", "root,size=10GiB", "-d", f"eth0,ipv4.address={ip}")
+    try:
+        pin_address(build, ip)
+        incus("file", "push", f"{TEMPLATE_DIR}/{name}.sh", f"{build}/root/template.sh")
+        incus("exec", build, "--", "sh", "-ec",
+              "sh -e /root/template.sh; rm -f /root/template.sh /etc/ssh/ssh_host_*; truncate -s 0 /etc/machine-id",
+              capture=False)
+        incus("stop", build)
+        published = incus("publish", build, "--compression", "zstd", f"template={name}",
+                          f"last_used={used if used is not None else int(time.time())}")
+    finally:
+        incus("delete", "--force", build)
+    fingerprint = re.search(r"[0-9a-f]{64}", published).group(0)
+    old = cached_templates().get(name)
+    if old:
+        incus("image", "alias", "delete", f"{TEMPLATE_PREFIX}{name}")
+    incus("image", "alias", "create", f"{TEMPLATE_PREFIX}{name}", fingerprint)
+    if old:
+        incus("image", "delete", old["fingerprint"])
+
+
+def template_image(name):
+    os.makedirs(TEMPLATE_LOCKS, exist_ok=True)
+    with open(f"{TEMPLATE_LOCKS}/template-{name}.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if name not in cached_templates():
+            build_template(name)
+    return f"{TEMPLATE_PREFIX}{name}"
+
+
+def unused_limit():
+    project = json.loads(incus("query", "/1.0/projects/spaces"))
+    limit = project["config"].get("user.template.unused-after") or TEMPLATE_UNUSED_AFTER
+    match = LONG_DURATION.match(limit)
+    if not match:
+        raise SpaceError(f"user.template.unused-after is {limit}; use a number and s, m, h or d, such as 30d")
+    return int(match.group(1)) * {"s": 1, "m": 60, "h": 3600, "d": 86400}[match.group(2)]
+
+
+def refresh_templates(_args):
+    limit = unused_limit()
+    failed = False
+    for name, image in sorted(cached_templates().items()):
+        used = last_used(image)
+        if name not in available_templates() or time.time() - used > limit:
+            incus("image", "delete", image["fingerprint"])
+            print(f"Removed Template {name}, unused since {time.strftime('%Y-%m-%d', time.gmtime(used))}")
+            continue
+        try:
+            with open(f"{TEMPLATE_LOCKS}/template-{name}.lock", "w") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                build_template(name, used)
+        except SpaceError as error:
+            failed = True
+            print(f"space: Template {name} kept its old image; the rebuild failed: {error}", file=sys.stderr)
+    if failed:
+        sys.exit(1)
+
+
+def list_templates(_args):
+    cached = cached_templates()
+    for name in available_templates():
+        image = cached.get(name)
+        state = f"cached {image['fingerprint'][:12]}" if image else "not built yet"
+        print(f"{name}  {state}")
+
+
+def launch(args, config, disk, ephemeral=False):
+    app = args.kind == "app"
+    image = oci_image(args.image) if app else template_image(args.template) if args.template else (args.image or DEFAULT_IMAGE)
+    config = {**config, "user.space.kind": args.kind}
+    if args.template:
+        config["user.space.template"] = args.template
+    flags = [item for key, value in config.items() for item in ("-c", f"{key}={value}")]
+    ip = free_address()
+    incus("launch", image, args.name, *(["--ephemeral"] if ephemeral else []), *flags,
+          "-d", f"root,size={disk}", "-d", f"eth0,ipv4.address={ip}", capture=ephemeral)
+    if not app:
+        pin_address(args.name, ip)
+    return app
+
+
 def check_name(name):
     if not NAME_PATTERN.match(name):
         raise SpaceError("names use lowercase letters, digits and single hyphens, start with a letter, end with a letter or digit and are at most 63 characters")
@@ -276,6 +464,7 @@ def check_name(name):
 
 def create(args):
     check_name(args.name)
+    check_template(args)
     if args.scratch:
         create_scratch(args)
         return
@@ -308,13 +497,9 @@ def create(args):
         config["user.space.service-port"] = str(args.service_port)
     if args.uses:
         config["user.space.uses"] = ",".join(dict.fromkeys(args.uses))
-    flags = [item for key, value in config.items() for item in ("-c", f"{key}={value}")]
-    ip = free_address()
-    incus("launch", args.image, args.name, *flags, "-d", f"root,size={args.disk}",
-          "-d", f"eth0,ipv4.address={ip}", capture=False)
-    pin_address(args.name, ip)
-    incus("file", "push", OWNER_KEYS, f"{args.name}/root/.ssh/authorized_keys", "--create-dirs", "--mode", "0600")
-    incus("exec", args.name, "--", "ssh-keygen", "-A")
+    if not launch(args, config, args.disk):
+        incus("file", "push", OWNER_KEYS, f"{args.name}/root/.ssh/authorized_keys", "--create-dirs", "--mode", "0600")
+        incus("exec", args.name, "--", "ssh-keygen", "-A")
     sync_unit(args.name)
     if sleep.get("user.space.sleep") == "on":
         wake(args.name, sleep.get("user.space.sleep-after", "41m"))
@@ -325,24 +510,23 @@ def create(args):
 
 def create_scratch(args):
     if args.service_port or args.uses or args.app_port or args.sleep is not None or args.sleep_after or args.sleep_wait or args.health_path:
-        raise SpaceError("a Scratch Space takes only caps, --image, --lease and --note; it never sleeps, serves or uses other spaces")
+        raise SpaceError("a Scratch Space takes only caps, --kind, --image, --lease and --note; it never sleeps, serves or uses other spaces")
     if not args.note:
         raise SpaceError("a Scratch Space needs --note naming the thread it belongs to")
     lease = args.lease or "90m"
+    memory, disk = args.memory or "4GiB", args.disk or "20GiB"
+    lease_seconds(lease)
+    check_scratch_room(args.name, size_bytes(memory, "--memory"), size_bytes(disk, "--disk"))
     config = {
-        "limits.cpu": str(args.cpu or 2),
-        "limits.memory": args.memory or "4GiB",
+        "limits.cpu.allowance": cpu_allowance(args.cpu or 2),
+        "limits.memory": memory,
         "limits.processes": str(args.processes),
         "user.space.note": args.note,
         "user.space.lease": lease,
         "user.space.lease-until": lease_until(lease),
         **{f"user.space.backup.{key}": value for key, value in NO_BACKUP.items()},
     }
-    flags = [item for key, value in config.items() for item in ("-c", f"{key}={value}")]
-    ip = free_address()
-    incus("launch", args.image, args.name, "--ephemeral", *flags, "-d", f"root,size={args.disk or '20GiB'}",
-          "-d", f"eth0,ipv4.address={ip}")
-    pin_address(args.name, ip)
+    launch(args, config, disk, ephemeral=True)
     renew_lease(find(args.name))
     print(args.name)
     print(f"Run commands: space exec {args.name} -- COMMAND")
@@ -382,8 +566,88 @@ def extend(args):
     print(f"{args.name} now has {time_left(find(args.name))} left")
 
 
+def configure(name, values):
+    kept = {key: value for key, value in values.items() if value != UNSET}
+    if kept:
+        incus("config", "set", name, *(f"{key}={value}" for key, value in kept.items()))
+    for key in values.keys() - kept.keys():
+        incus("config", "unset", name, key)
+
+
+def boost_originals(config):
+    return {key[len(BOOST_ORIGINAL):]: UNSET if value == NO_CAP else value
+            for key, value in config.items() if key.startswith(BOOST_ORIGINAL)}
+
+
+def boost(args):
+    space = find(args.name)
+    config = space.get("config", {})
+    if args.cpu is None and args.memory is None:
+        raise SpaceError("a Boost needs --cpu, --memory or both")
+    seconds = duration_seconds(args.duration, "Boost")
+    cpu_key = "limits.cpu.allowance" if is_scratch(space) else "limits.cpu"
+    caps = {}
+    if args.cpu is not None:
+        caps[cpu_key] = cpu_allowance(args.cpu) if is_scratch(space) else str(args.cpu)
+    if args.memory is not None:
+        caps["limits.memory"] = args.memory
+        if is_scratch(space):
+            current = size_bytes(config.get("limits.memory"), "--memory")
+            check_scratch_room(args.name, max(size_bytes(args.memory, "--memory") - current, 0), 0)
+        else:
+            size_bytes(args.memory, "--memory")
+    originals = boost_originals(config) if BOOST_UNTIL in config else {
+        key: config.get(key, UNSET) for key in (cpu_key, "limits.memory")}
+    configure(args.name, {
+        **{BOOST_ORIGINAL + key: NO_CAP if value == UNSET else value for key, value in originals.items()},
+        **originals, **caps, BOOST_UNTIL: str(int(time.time()) + seconds),
+    })
+    renew_lease(space)
+    print(f"Boosted {args.name} for {args.duration}; its caps go back on their own when it ends")
+
+
+def end_boost(space):
+    originals = boost_originals(space["config"])
+    configure(space["name"], {**originals, **{BOOST_ORIGINAL + key: UNSET for key in originals}, BOOST_UNTIL: UNSET})
+
+
+def boost_ended(space):
+    until = space.get("config", {}).get(BOOST_UNTIL)
+    return until is not None and int(until) <= time.time()
+
+
+def copy(args):
+    source_name, source_path = split_location(args.source)
+    target_name, target_dir = split_location(args.target)
+    source, target = find(source_name), find(target_name)
+    renew_lease(target)
+    with tempfile.TemporaryDirectory() as staging:
+        incus("file", "pull", "--recursive", f"{source_name}/{source_path.lstrip('/')}", staging)
+        (item,) = os.listdir(staging)
+        local = os.path.join(staging, item)
+        if os.path.isdir(local):
+            incus("file", "push", "--recursive", "--create-dirs", local, f"{target_name}/{target_dir.strip('/')}")
+        else:
+            incus("file", "push", "--create-dirs", local, f"{target_name}/{target_dir.strip('/')}/{item}")
+    renew_lease(source)
+    renew_lease(target)
+    print(f"Copied {args.source} into {target_name}:/{target_dir.strip('/')}/{item}")
+
+
+def split_location(location):
+    name, sep, path = location.partition(":")
+    if not sep or not name or not path.startswith("/"):
+        raise SpaceError(f"{location} is not SPACE:/PATH")
+    return name, path
+
+
 def expire(_args):
     for space in all_spaces():
+        if boost_ended(space):
+            try:
+                end_boost(space)
+            except SpaceError as error:
+                print(f"space: {error}", file=sys.stderr)
         if is_scratch(space) and time_left(space) == "expired":
             try:
                 delete(argparse.Namespace(name=space["name"]))
@@ -468,15 +732,16 @@ def address(space):
 
 
 def list_spaces(_args):
-    rows = [("NAME", "STATE", "CPU", "MEMORY", "PROCESSES", "DISK", "SLEEP", "BACKUP", "ADDRESS", "LEASE", "NOTE")]
+    rows = [("NAME", "KIND", "STATE", "CPU", "MEMORY", "PROCESSES", "DISK", "SLEEP", "BACKUP", "ADDRESS", "LEASE", "NOTE")]
     for space in sorted(all_spaces(), key=lambda i: i["name"]):
         config = space.get("config", {})
         root_disk = space.get("expanded_devices", {}).get("root", {})
         rows.append(
             (
                 space["name"],
+                config.get("user.space.kind", "system"),
                 space["status"],
-                config.get("limits.cpu", "-"),
+                config.get("limits.cpu") or config.get("limits.cpu.allowance", "-"),
                 config.get("limits.memory", "-"),
                 config.get("limits.processes", "-"),
                 root_disk.get("size", "-"),
@@ -500,6 +765,14 @@ def set_caps(args):
         if value is not None
     }
     changes.update(sleep_settings(args))
+    if BOOST_UNTIL in space.get("config", {}) and (args.cpu is not None or args.memory is not None):
+        raise SpaceError(f"{args.name} has a Boost; change its CPU or RAM caps after the Boost ends")
+    if is_scratch(space) and args.cpu is not None:
+        del changes["limits.cpu"]
+        changes["limits.cpu.allowance"] = cpu_allowance(args.cpu)
+    if is_scratch(space) and args.memory is not None:
+        current = size_bytes(space["config"].get("limits.memory"), "--memory")
+        check_scratch_room(args.name, max(size_bytes(args.memory, "--memory") - current, 0), 0)
     if is_scratch(space) and any(not key.startswith("limits.") for key in changes):
         raise SpaceError(f"{args.name} is a Scratch Space; it never sleeps")
     if "user.space.service-port" in space.get("config", {}) and args.sleep is not None:
@@ -602,7 +875,7 @@ def start(args):
 
 def delete(args):
     find(args.name)
-    consumers = [space["name"] for space in all_spaces() if args.name in uses(space.get("config", {}))]
+    consumers = [other["name"] for other in all_spaces() if args.name in uses(other.get("config", {}))]
     if consumers:
         raise SpaceError(f"{args.name} is used by {', '.join(consumers)}; delete those first")
     remove_unit(args.name)
@@ -626,7 +899,10 @@ def parser():
     create_cmd.add_argument("--memory", help="RAM cap (default 1GiB, Scratch 4GiB)")
     create_cmd.add_argument("--processes", type=int, default=1000, help="process cap (default 1000)")
     create_cmd.add_argument("--disk", help="disk quota (default 10GiB, Scratch 20GiB)")
-    create_cmd.add_argument("--image", default=DEFAULT_IMAGE, help=f"image (default {DEFAULT_IMAGE})")
+    create_cmd.add_argument("--kind", choices=("system", "app"), default="system",
+                            help="system: a whole distribution (default); app: one OCI image run directly")
+    create_cmd.add_argument("--image", help=f"system: Incus image (default {DEFAULT_IMAGE}); app: OCI image reference, such as postgres:18")
+    create_cmd.add_argument("--template", help="system container: start with a Template's tools installed, such as node")
     create_cmd.add_argument("--app-port", type=int, help="port the app listens on")
     create_cmd.add_argument("--service-port", type=int, help="make this a Shared Service Space that serves other spaces on this port")
     create_cmd.add_argument("--uses", action="append", default=[], metavar="SPACE", help="a Shared Service Space this space needs; repeat for more")
@@ -662,6 +938,10 @@ def parser():
             command.set_defaults(func=func, kind=kind)
 
     commands.add_parser("list", help="list Virtual Spaces").set_defaults(func=list_spaces)
+    templates_cmd = commands.add_parser("templates", help="list Templates, or rebuild them (run weekly by a timer)")
+    template_actions = templates_cmd.add_subparsers(dest="templates_command")
+    template_actions.add_parser("refresh", help="remove unused cached Templates and rebuild the rest").set_defaults(func=refresh_templates)
+    templates_cmd.set_defaults(func=list_templates)
     exec_cmd = commands.add_parser("exec", help="run a command in a space; restarts a Scratch Space's Lease")
     exec_cmd.add_argument("name")
     exec_cmd.add_argument("command", nargs=argparse.REMAINDER)
@@ -675,7 +955,17 @@ def parser():
     extend_cmd.add_argument("name")
     extend_cmd.add_argument("--lease", required=True, help="at most 24h")
     extend_cmd.set_defaults(func=extend)
-    commands.add_parser("expire", help="delete Scratch Spaces whose Lease ran out (run by a timer)").set_defaults(func=expire)
+    boost_cmd = commands.add_parser("boost", help="raise a space's CPU or RAM caps for a while, live; a new Boost replaces the last one")
+    boost_cmd.add_argument("name")
+    boost_cmd.add_argument("--cpu", type=int, help="CPU cores (Scratch: share of CPU time)")
+    boost_cmd.add_argument("--memory", help="RAM cap, such as 8GiB")
+    boost_cmd.add_argument("--for", dest="duration", required=True, help="how long, at most 24h, such as 45m")
+    boost_cmd.set_defaults(func=boost)
+    copy_cmd = commands.add_parser("copy", help="copy a file or folder from one space into a folder of another, through the Control Space")
+    copy_cmd.add_argument("source", metavar="SPACE:/PATH")
+    copy_cmd.add_argument("target", metavar="SPACE:/FOLDER")
+    copy_cmd.set_defaults(func=copy)
+    commands.add_parser("expire", help="end Boosts that ran out and delete Scratch Spaces whose Lease ran out (run by a timer)").set_defaults(func=expire)
     for name, func, text in (
         ("stop", stop, "stop a Virtual Space and keep its data"),
         ("start", start, "start a stopped Virtual Space"),

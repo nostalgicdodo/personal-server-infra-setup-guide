@@ -69,6 +69,9 @@ let
       SPACE_COMMAND = "${../control-space/space}";
       SCRATCH_EXPIRE_SERVICE = "${../control-space/scratch-expire.service}";
       SCRATCH_EXPIRE_TIMER = "${../control-space/scratch-expire.timer}";
+      TEMPLATE_REFRESH_SERVICE = "${../control-space/template-refresh.service}";
+      TEMPLATE_REFRESH_TIMER = "${../control-space/template-refresh.timer}";
+      SPACE_TEMPLATES = "${../control-space/templates}";
       INCUS_LISTEN = "${bridgeAddress}:8443";
       CADDY = "${caddy}/bin/caddy";
       CADDY_UNIT = "${./edge/caddy.service}";
@@ -79,6 +82,7 @@ let
       OPENCODE = "${opencode}";
       CLAUDE_CODE = "${claudeCode}";
       OPENCODE_UNIT = "${./agents/opencode.service}";
+      AGENT_GUIDE = "${../control-space/agent-guide.md}";
       DOMAIN = cfg.domain;
       OWNER_KEYS = pkgs.writeText "owner-keys" (lib.concatLines config.server.ownerPublicKeys);
     };
@@ -118,6 +122,13 @@ in
     default = cfg.diskGiB * 3 / 4;
     defaultText = lib.literalExpression "config.server.diskGiB * 3 / 4";
     description = "Size of the Incus btrfs storage pool file that holds all Virtual Space data.";
+  };
+
+  options.server.scratchRamBudgetMiB = lib.mkOption {
+    type = lib.types.ints.positive;
+    default = cfg.ramMiB / 2;
+    defaultText = lib.literalExpression "config.server.ramMiB / 2";
+    description = "RAM that all Scratch Spaces together may reserve. Creating one that would pass it is refused.";
   };
 
   config = {
@@ -170,12 +181,13 @@ in
             name = "spaces";
             description = "App Virtual Spaces, managed from the Control Space";
             config = {
-              "features.images" = "false";
+              "features.images" = "true";
               "features.profiles" = "true";
               "features.storage.volumes" = "true";
               "restricted" = "true";
               "restricted.containers.nesting" = "allow";
               "restricted.snapshots" = "allow";
+              "user.scratch.ram-budget-mib" = toString cfg.scratchRamBudgetMiB;
             };
           }
         ];

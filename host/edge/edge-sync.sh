@@ -1,4 +1,5 @@
-# Renders the Edge Space's Caddyfile and the space-isolation network ACL from Virtual Space metadata.
+# Renders the Edge Space's Caddyfile and the space-isolation network ACL from Virtual Space metadata,
+# and deletes downloaded app images that no instance has used for two minutes.
 # Runs on the Host, because the Control Space may manage neither the Edge Space nor network ACLs.
 # Metadata is untrusted: anything with the Control Space's certificate can write it.
 
@@ -86,3 +87,14 @@ if [ "$current" != "$caddyfile" ]; then
   rm -f "$file"
   incus exec edge -n -T -- systemctl reload-or-restart caddy
 fi
+
+used=$(incus list --all-projects --format json | jq -c '[.[].config["volatile.base_image"] // empty]')
+stale=$(incus image list --all-projects --format json | jq -r --argjson now "$(date +%s)" --argjson used "$used" '
+  def seconds: sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601;
+  .[] | select(.cached and (.fingerprint as $f | $used | index([$f]) | not))
+  | select($now - ([.uploaded_at, .last_used_at] | map(seconds) | max) > 120) | "\(.project) \(.fingerprint)"')
+while read -r project fingerprint; do
+  if [ -n "$fingerprint" ]; then
+    incus image delete "$fingerprint" --project "$project"
+  fi
+done <<<"$stale"

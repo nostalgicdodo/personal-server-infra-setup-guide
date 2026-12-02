@@ -1,0 +1,6 @@
+[Unit]
+Description=Remove unused cached Templates and rebuild the rest
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/space templates refresh
