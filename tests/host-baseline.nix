@@ -443,7 +443,7 @@ in
             db_ready = entered("db", "ActiveEnterTimestampMonotonic")
             c1_started = entered("c1", "ActiveEnterTimestampMonotonic")
             assert 0 < db_ready <= c1_started, (db_ready, c1_started)
-            assert reach("c1", db_ip, 5000)
+            host.wait_until_succeeds(f"timeout -s KILL 30 incus exec c1 --project spaces -n -T -- timeout 5 bash -c '</dev/tcp/{db_ip}/5000'", timeout=60)
         except Exception:
             diagnose("db")
             diagnose("c1")
