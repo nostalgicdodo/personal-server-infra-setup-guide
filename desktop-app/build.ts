@@ -22,10 +22,12 @@ const fail = (message: string): never => {
 
 const step = (message: string) => console.log(`\n==> ${message}`)
 
+export const DEFAULT_REPO = "https://github.com/anomalyco/opencode"
+
 const repoRoot = path.resolve(import.meta.dir, "..")
 const patchDir = path.join(import.meta.dir, "patches")
 
-function controlSpaceVersion() {
+export function controlSpaceVersion() {
   const nix = readFileSync(path.join(repoRoot, "host/incus.nix"), "utf8")
   return nix.match(/opencode\/releases\/download\/v([^/]+)\//)?.[1] ?? fail("can't find the Control Space's OpenCode version in host/incus.nix")
 }
@@ -44,12 +46,13 @@ function parse() {
     version: values.version ?? controlSpaceVersion(),
     arch,
     out: path.resolve(values.out!),
-    repo: process.env.OPENCODE_REPO ?? "https://github.com/anomalyco/opencode",
+    repo: process.env.OPENCODE_REPO ?? DEFAULT_REPO,
   }
 }
 
 async function latestElectron() {
   const response = await fetch("https://registry.npmjs.org/-/package/electron/dist-tags")
+  if (!response.ok) fail(`can't read Electron releases from npm (HTTP ${response.status})`)
   const tags = (await response.json()) as Record<string, string>
   return tags[`${ELECTRON_MAJOR}-x-y`] ?? fail(`npm has no Electron ${ELECTRON_MAJOR} release`)
 }
@@ -106,7 +109,7 @@ async function applyPatches(source: string, version: string) {
   console.log("applied remote-server.patch")
 }
 
-async function checkElectron43(source: string, version: string) {
+async function typecheckAgainstElectron(source: string, version: string) {
   const desktop = path.join(source, "packages/desktop")
   const installed = JSON.parse(readFileSync(Bun.resolveSync("electron/package.json", desktop), "utf8")).version as string
   if (!installed.startsWith(`${ELECTRON_MAJOR}.`)) fail(`installed Electron is ${installed}, not ${ELECTRON_MAJOR}.x`)
@@ -179,7 +182,7 @@ function machoSlice(data: Buffer, file: string) {
   for (let i = 0; i < data.readUInt32LE(16); i++) {
     const cmd = data.readUInt32LE(offset)
     if (cmd === 0x32 || cmd === 0x24) {
-      const raw = data.readUInt32LE(offset + 8)
+      const raw = data.readUInt32LE(offset + (cmd === 0x32 ? 12 : 8))
       minos = `${raw >>> 16}.${(raw >> 8) & 0xff}.${raw & 0xff}`
     }
     offset += data.readUInt32LE(offset + 4)
@@ -189,21 +192,23 @@ function machoSlice(data: Buffer, file: string) {
 
 export function verify(app: string, arch: Arch) {
   const contents = path.join(app, "Contents")
-  const lsMinimum = plistString(path.join(contents, "Info.plist"), "LSMinimumSystemVersion")
+  const plist = path.join(contents, "Info.plist")
+  const lsMinimum = plistString(plist, "LSMinimumSystemVersion")
   if (!versionAtMost(lsMinimum, MIN_MACOS)) fail(`the app needs macOS ${lsMinimum}, above ${MIN_MACOS}`)
 
   const framework = path.join(contents, "Frameworks/Electron Framework.framework")
   const electron = plistString(path.join(framework, "Resources/Info.plist"), "CFBundleVersion")
   if (!electron.startsWith(`${ELECTRON_MAJOR}.`)) fail(`the bundled Electron is ${electron}, not ${ELECTRON_MAJOR}.x`)
 
-  const executable = path.join(contents, "MacOS", plistString(path.join(contents, "Info.plist"), "CFBundleExecutable"))
-  for (const binary of [executable, path.join(framework, "Electron Framework")]) {
-    for (const slice of machoSlices(binary)) {
+  const executable = path.join(contents, "MacOS", plistString(plist, "CFBundleExecutable"))
+  const binaryMinimums = [executable, path.join(framework, "Electron Framework")].flatMap((binary) =>
+    machoSlices(binary).map((slice) => {
       if (slice.cpu !== MACHO_CPU[arch]) fail(`${path.basename(binary)} is not built for ${arch}`)
       if (!versionAtMost(slice.minos, MIN_MACOS)) fail(`${path.basename(binary)} needs macOS ${slice.minos}, above ${MIN_MACOS}`)
-    }
-  }
-  return { lsMinimum, electron }
+      return slice.minos
+    }),
+  )
+  return { lsMinimum, electron, binaryMinimums }
 }
 
 async function main() {
@@ -229,7 +234,7 @@ async function main() {
   await $`bun install --os=linux --os=darwin --cpu=${process.arch} --cpu=${arch}`.cwd(source)
 
   step(`Type-checking against Electron ${ELECTRON_MAJOR}`)
-  await checkElectron43(source, version)
+  await typecheckAgainstElectron(source, version)
 
   step(`Building the macOS ${arch} app`)
   await addDarwinCli(source, version, arch)
@@ -237,7 +242,7 @@ async function main() {
 
   step("Verifying the app")
   const checked = verify(app, arch)
-  console.log(`minimum macOS ${checked.lsMinimum}, Electron ${checked.electron}, ${arch}`)
+  console.log(`minimum macOS ${checked.lsMinimum} (binaries ${checked.binaryMinimums.join(", ")}), Electron ${checked.electron}, ${arch}`)
 
   mkdirSync(out, { recursive: true })
   const archive = path.join(out, `OpenCode-${version}-macos12-${arch}.tar.gz`)
@@ -250,7 +255,7 @@ function warnEndOfLife() {
   if (new Date() >= ELECTRON_END_OF_LIFE)
     console.warn(
       `\nWARNING: Electron ${ELECTRON_MAJOR} reached its end of life in January 2027 and gets no more security fixes. ` +
-        "Point the app only at your own server, or use the OpenCode web UI instead.",
+        "Point the app only at your own Control Space, or use the OpenCode web UI instead.",
     )
 }
 

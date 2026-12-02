@@ -4,11 +4,11 @@ import { describe, expect, test } from "bun:test"
 import { cpSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import { verify } from "./build.ts"
+import { controlSpaceVersion, DEFAULT_REPO, verify } from "./build.ts"
 
 const build = path.join(import.meta.dir, "build")
-const repo = process.env.OPENCODE_REPO ?? "https://github.com/anomalyco/opencode"
-const version = readFileSync(path.join(import.meta.dir, "../host/incus.nix"), "utf8").match(/download\/v([^/]+)\//)![1]
+const repo = process.env.OPENCODE_REPO ?? DEFAULT_REPO
+const version = controlSpaceVersion()
 
 const run = (args: string[], env: Record<string, string> = {}) =>
   $`${build} ${args}`.env({ ...process.env, ...env }).nothrow().quiet()
@@ -25,7 +25,11 @@ describe("desktop build", () => {
     expect(existsSync(archive)).toBe(true)
     await $`tar -xzf ${archive} -C ${out}`
 
-    expect(verify(app, "arm64")).toEqual({ lsMinimum: "12.0", electron: expect.stringMatching(/^43\./) })
+    expect(verify(app, "arm64")).toEqual({
+      lsMinimum: "12.0",
+      electron: expect.stringMatching(/^43\./),
+      binaryMinimums: ["12.0.0", "12.0.0"],
+    })
     expect(readFileSync(path.join(app, "Contents/Resources/app.asar")).includes("remote-server.json")).toBe(true)
   })
 

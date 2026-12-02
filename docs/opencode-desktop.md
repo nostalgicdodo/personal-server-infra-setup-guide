@@ -36,7 +36,7 @@ desktop-app/build --arch arm64 --version 2.4.3 --out ~/builds
 ```
 
 - `--arch` is required: `arm64` (or `apple-silicon`) or `x64` (or `intel`).
-- `--version` defaults to the OpenCode version this repo installs in the Control Space, read from `host/incus.nix`, so the app matches the server.
+- `--version` defaults to the OpenCode version this repo installs in the Control Space, read from `host/incus.nix`, so the app matches the Control Space's OpenCode once the Host runs this checkout.
 - The result is one unsigned archive, `~/opencode-desktop/OpenCode-<version>-macos12-<arch>.tar.gz` unless `--out` says otherwise. Copy it to the Mac over SFTP (see [sftp.md](sftp.md)).
 - It needs `git`, `curl`, `tar` and `unzip`. It downloads Bun 1.4.4 into `~/.cache/opencode-desktop/` when `bun` isn't installed, and builds in that folder, which it deletes after a successful build. A build takes about 5 minutes and 3 GB of disk. It refuses to run on the Host or in the Control Space.
 
@@ -46,7 +46,7 @@ When it fails:
 
 - **"needs Electron 44 or newer: the Electron 43 pin reached its limit"**: this OpenCode release uses Electron APIs that Electron 43 lacks. Build an older release with `--version`, or use the OpenCode web UI over the SSH port forward.
 - **"remote-server.patch doesn't apply"**: OpenCode changed the code the patch touches (as 2.4.3 did). Redo the patch against that release and commit it to `desktop-app/patches/`.
-- **"Electron 43 reached its end of life"** is a warning, printed on every run from January 2027: Electron 43 gets no more security fixes, so point the app only at your own server or use the web UI.
+- **"Electron 43 reached its end of life"** is a warning, printed on every run from January 2027: Electron 43 gets no more security fixes, so point the app only at your own Control Space or use the web UI.
 
 The test builds the default version and a simulated release that calls an Electron 44 API. It takes about 5 minutes with a warm cache, and runs by hand, not in CI: `cd desktop-app && bun test --timeout 1800000`. Set `OPENCODE_REPO` to a local OpenCode clone to build from it instead of GitHub.
 
