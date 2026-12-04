@@ -20,12 +20,12 @@ You run in the Control Space of a personal server. Your own files stay here, but
 
 - A **Boost** raises a space's CPU or RAM caps for a while and reverts on its own. It fits a build that runs now and then in a space that is otherwise small.
 - A separate build space fits builds that need a different toolset, or that would slow an app other people are using.
-- `space copy` moves a file or folder from one space into another, for example a build output into the run space. Spaces can't reach each other over the network, so copy instead.
+- `space copy-contents` moves a file or folder from one space into another, for example a build output into the run space. Spaces can't reach each other over the network, so copy instead.
 - `space push` copies from the Control Space into a space, and `space exec` runs a command in one.
 
 ## Leases
 
-- Every `space exec`, `space push` and `space copy` starts a Scratch Space's Lease again.
+- Every `space exec`, `space push` and `space copy-contents` starts a Scratch Space's Lease again.
 - When you expect a long pause, such as waiting for the Owner, extend the Lease with `space extend` first.
 - When a Lease runs out, the space and everything in it is gone. Copy out anything worth keeping before you pause.
 

@@ -173,7 +173,7 @@ in
             assert host.succeed(f"incus exec control -n -T -- cat {path}") == guide, path
         assert len(guide.splitlines()) <= 60 and not re.search(r" --(?!help)", guide), guide
         usage = host.succeed("incus exec control -n -T -- space --help")
-        for command in set(re.findall(r"`space (\w+)", guide)):
+        for command in set(re.findall(r"`space (\w[\w-]*)", guide)):
             assert re.search(rf"^    {command}\b", usage, re.M), (command, usage)
         public = host.succeed("incus exec control -n -T -- cat /root/.ssh/deploy_key.pub").strip()
         assert public.startswith("ssh-ed25519 ") and public in out, out
@@ -610,7 +610,7 @@ in
             space("exec web2 -- sh -c 'mkdir -p /srv/build/lib && echo built > /srv/build/lib/out'")
             lease_before = space_config("tmp1")["config"]["user.space.lease-until"]
             time.sleep(2)
-            assert "Copied" in space("copy web2:/srv/build tmp1:/opt")
+            assert "Copied" in space("copy-contents web2:/srv/build tmp1:/opt")
             assert space("exec tmp1 -- cat /opt/build/lib/out").strip() == "built"
             assert space_config("tmp1")["config"]["user.space.lease-until"] > lease_before
             assert not reach("web2", tmp1_ip, 7000)
