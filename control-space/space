@@ -616,7 +616,7 @@ def boost_ended(space):
     return until is not None and int(until) <= time.time()
 
 
-def copy(args):
+def copy_contents(args):
     source_name, source_path = split_location(args.source)
     target_name, target_dir = split_location(args.target)
     source, target = find(source_name), find(target_name)
@@ -961,10 +961,10 @@ def parser():
     boost_cmd.add_argument("--memory", help="RAM cap, such as 8GiB")
     boost_cmd.add_argument("--for", dest="duration", required=True, help="how long, at most 24h, such as 45m")
     boost_cmd.set_defaults(func=boost)
-    copy_cmd = commands.add_parser("copy", help="copy a file or folder from one space into a folder of another, through the Control Space")
+    copy_cmd = commands.add_parser("copy-contents", help="copy a file or folder from one space into a folder of another, through the Control Space")
     copy_cmd.add_argument("source", metavar="SPACE:/PATH")
     copy_cmd.add_argument("target", metavar="SPACE:/FOLDER")
-    copy_cmd.set_defaults(func=copy)
+    copy_cmd.set_defaults(func=copy_contents)
     commands.add_parser("expire", help="end Boosts that ran out and delete Scratch Spaces whose Lease ran out (run by a timer)").set_defaults(func=expire)
     for name, func, text in (
         ("stop", stop, "stop a Virtual Space and keep its data"),
