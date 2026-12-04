@@ -11,6 +11,10 @@ Last checked: 2026-11-27.
 | Nested virtualization | Off. "Nested virtualization is not supported on Hostinger Virtual Private Server (VPS) hosting plans." | [Hostinger](https://www.hostinger.com/support/?p=431) |
 | OS templates | Includes NixOS 26.05, Debian 12 and 13, Ubuntu 22.04, 24.04 and 26.04 | [Hostinger](https://www.hostinger.com/support/1583571-what-are-the-available-operating-systems-for-vps-at-hostinger/) |
 
+## Install
+
+Follow [docs/install.md](../docs/install.md). In hPanel, pick NixOS 26.05 under **OS & Panel → Operating System** and add your SSH key.
+
 ## Factory Reset
 
 hPanel: **VPS → Manage → OS & Panel → Operating System → Reinstall** (or **Change OS**). This deletes all data and the snapshot. Backups are kept. Source: [Hostinger](https://www.hostinger.com/support/4965922-how-to-change-the-operating-system-of-your-vps-at-hostinger/).
