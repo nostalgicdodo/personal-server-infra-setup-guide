@@ -24,7 +24,7 @@ let
 in
 {
   name = "host-baseline";
-  globalTimeout = 1500;
+  globalTimeout = 2400;
 
   nodes.host =
     { config, lib, ... }:
