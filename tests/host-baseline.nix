@@ -610,7 +610,7 @@ in
             space("exec web2 -- sh -c 'mkdir -p /srv/build/lib && echo built > /srv/build/lib/out'")
             lease_before = space_config("tmp1")["config"]["user.space.lease-until"]
             time.sleep(2)
-            assert "Copied" in space("copy-contents web2:/srv/build tmp1:/opt")
+            assert "Copied" in space("contents copy web2:/srv/build tmp1:/opt")
             assert space("exec tmp1 -- cat /opt/build/lib/out").strip() == "built"
             assert space_config("tmp1")["config"]["user.space.lease-until"] > lease_before
             assert not reach("web2", tmp1_ip, 7000)

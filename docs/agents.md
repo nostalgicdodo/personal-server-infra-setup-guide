@@ -92,12 +92,12 @@ A Boost raises a space's CPU or RAM caps for a while, without restarting anythin
 
 ```
 space boost build-1 --cpu 4 --memory 8GiB --for 45m
-space copy-contents build-1:/srv/app/dist web-1:/srv/app
+space contents copy build-1:/srv/app/dist web-1:/srv/app
 ```
 
 - A Boost works on any Virtual Space, running or stopped. The old caps come back on their own when it ends, within 5 minutes, through the same timer that checks Leases.
 - A second Boost replaces the first. When it ends, the caps go back to what they were before the first Boost. A cap the new Boost leaves out goes back to its original value at once.
 - While a Boost is on, `space set` refuses to change CPU or RAM caps.
 - A Boost on a Scratch Space counts against the RAM budget, so it is refused when the budget can't hold it.
-- `space copy-contents SPACE:/PATH SPACE:/FOLDER` puts the file or folder inside the target folder under its own name, and creates the folder if needed. It starts the Lease again on both spaces when they are Scratch Spaces.
+- `space contents copy SPACE:/PATH SPACE:/FOLDER` puts the file or folder inside the target folder under its own name, and creates the folder if needed. It starts the Lease again on both spaces when they are Scratch Spaces.
 - Build in one space and run in another, or Boost one space while it builds.
