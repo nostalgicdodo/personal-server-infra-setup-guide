@@ -53,6 +53,21 @@ let
       sha256 = "425579d4ce83fefc30458573f30fe21dba3f96a28b9602cbd7224002554303a0";
     };
   };
+  nixosSpaceImage =
+    let
+      build =
+        (import "${pkgs.path}/nixos/lib/eval-config.nix" {
+          inherit (pkgs.stdenv.hostPlatform) system;
+          modules = [ ./space-image/nixos/image.nix ];
+        }).config.system.build;
+    in
+    {
+      alias = "nixos/26.05";
+      metadata = pkgs.runCommand "nixos-26.05-incus-metadata.tar.xz" { } ''
+        cp ${build.metadata}/tarball/*.tar.xz $out
+      '';
+      rootfs = "${build.squashfs}/nixos-lxc-image-${pkgs.stdenv.hostPlatform.system}.squashfs";
+    };
   bootstrap = pkgs.writeShellApplication {
     name = "server-bootstrap";
     runtimeInputs = [
@@ -65,6 +80,9 @@ let
       SPACE_IMAGE_ALIAS = spaceImage.alias;
       SPACE_IMAGE_METADATA = spaceImage.metadata;
       SPACE_IMAGE_ROOTFS = spaceImage.rootfs;
+      NIXOS_IMAGE_ALIAS = nixosSpaceImage.alias;
+      NIXOS_IMAGE_METADATA = nixosSpaceImage.metadata;
+      NIXOS_IMAGE_ROOTFS = nixosSpaceImage.rootfs;
       INCUS_CLIENT = "${pkgs.incus.client}/bin/incus";
       SPACE_COMMAND = "${../control-space/space}";
       SCRATCH_EXPIRE_SERVICE = "${../control-space/scratch-expire.service}";
