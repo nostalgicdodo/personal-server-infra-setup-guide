@@ -24,7 +24,7 @@ let
 in
 {
   name = "host-baseline";
-  globalTimeout = 1500;
+  globalTimeout = 2400;
 
   nodes.host =
     { config, lib, ... }:
@@ -158,8 +158,10 @@ in
     with subtest("bootstrap is idempotent"):
         host.wait_for_unit("incus-preseed.service")
         host.succeed("server-bootstrap")
-        for name in ["control", "personal", "edge"]:
+        for name in ["control", "personal", "personal-nixos", "edge"]:
             host.fail(f"incus exec {name} -n -T -- systemctl is-failed -q systemd-networkd-wait-online.service")
+        limits = {n: json.loads(host.succeed(f"incus query /1.0/instances/{n}"))["config"] for n in ("control", "edge")}
+        assert [(c["limits.cpu"], c["limits.memory"]) for c in limits.values()] == [("4", "8GiB"), ("2", "2GiB")], limits
         first = space_state()
         host.succeed("server-bootstrap")
         assert space_state() == first, f"{first}\n!=\n{space_state()}"
@@ -337,7 +339,7 @@ in
     nap_curl = f"curl -sk -m 20 --resolve {nap}:443:{host_ip}"
 
     with subtest("Auto-Sleep is on by default and never applies to the Control, Personal or Edge Spaces"):
-        for name in ("control", "personal", "edge"):
+        for name in ("control", "personal", "personal-nixos", "edge"):
             config = json.loads(host.succeed(f"incus query /1.0/instances/{name}"))["config"]
             assert config["user.space.sleep"] == "off", (name, config)
         units = host.succeed("incus exec control -n -T -- systemctl list-unit-files 'space-*.service' --no-legend")
@@ -731,12 +733,22 @@ in
             diagnose("late")
         space("delete late")
 
-    with subtest("Personal Space is always on and has no Incus powers"):
-        personal = json.loads(host.succeed("incus query /1.0/instances/personal"))
-        assert personal["config"]["boot.autostart"] == "true" and personal["status"] == "Running", personal
-        code = host.succeed(
-            "incus exec personal -n -T -- curl -sk -o /dev/null -w '%{http_code}' https://10.150.0.1:8443/1.0/instances"
-        )
-        assert code == "403", code
+    with subtest("both Personal Spaces are always on, take the Owner's key and have no Incus powers"):
+        for name in ("personal", "personal-nixos"):
+            personal = json.loads(host.succeed(f"incus query /1.0/instances/{name}"))
+            assert personal["config"]["boot.autostart"] == "true" and personal["status"] == "Running", personal
+            code = host.succeed(
+                f"incus exec {name} -n -T -- curl -sk -o /dev/null -w '%{{http_code}}' https://10.150.0.1:8443/1.0/instances"
+            )
+            assert code == "403", (name, code)
+            assert host.succeed(f"incus exec {name} -n -T -- cat /root/.ssh/authorized_keys").strip() == "${keys.snakeOilPublicKey}", name
+
+    with subtest("the NixOS Personal Space runs NixOS with Nix and its own configuration"):
+        assert host.succeed("incus exec personal-nixos -n -T -- nixos-version").startswith("26.05"), host.succeed("incus exec personal-nixos -n -T -- nixos-version")
+        assert host.succeed("incus exec personal-nixos -n -T -- cat /proc/sys/kernel/hostname").strip() == "personal-nixos"
+        host.succeed("incus exec personal-nixos -n -T -- nix --version")
+        host.succeed("incus exec personal-nixos -n -T -- grep -q lxc-container.nix /etc/nixos/configuration.nix")
+        host.succeed("incus exec personal-nixos -n -T -- test -f /etc/nixos/incus.nix")
+        host.succeed("incus exec personal-nixos -n -T -- systemctl is-active -q sshd.service")
   '';
 }

@@ -24,7 +24,7 @@ The one Virtual Space allowed to operate on other Virtual Spaces. It is where AI
 _Avoid_: Control Room (former name), admin space, control panel
 
 **Personal Space**:
-A stateful Virtual Space where the Owner installs and tries anything by hand. It has no powers over other Virtual Spaces.
+A stateful Virtual Space where the Owner installs and tries anything by hand. It has no powers over other Virtual Spaces. There are two: `personal` runs Ubuntu and `personal-nixos` runs NixOS.
 _Avoid_: Scratchpad Room (former name), playground, sandbox, dev box
 
 **Edge Space**:
