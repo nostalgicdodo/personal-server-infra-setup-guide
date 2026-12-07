@@ -1,6 +1,6 @@
 # Manual checklist
 
-The VM test (`tests/host-baseline.nix`) covers everything it can. These steps need the real server, real accounts or a person, so the Owner works through them after the bootstrap on a new server.
+The VM test (`tests/host-baseline.nix`) covers everything it can. These steps need the real server, real accounts or a person, so the Owner works through them after [installing the Host](install.md) on a new server.
 
 1. **DNS**: `*.previews` and `*.stagings` A and AAAA records point at the server.
 2. **Certificates**: a real Preview gets a Let's Encrypt certificate.
