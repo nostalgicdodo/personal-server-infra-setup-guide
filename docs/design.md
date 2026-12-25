@@ -2,7 +2,7 @@
 
 The design every server built from this template follows. Terms are defined in [GLOSSARY.md](../GLOSSARY.md). Decisions that are hard to reverse have records in [__this-project/decisions/](../__this-project/decisions/). Facts about a specific hosting plan live in its [Host Adapter](../adapters/).
 
-Status: signed off by the Owner on 2026-11-27. Work is tracked in spec issues #2 and #13. Items 31 to 40 (Scratch Spaces and the rename) were added on 2026-11-30, and items 42 to 52 (private networks and T3 Code) were agreed on 2026-12-25.
+Status: signed off by the Owner on 2026-11-27. Work is tracked in spec issues #2, #13 and #56. Items 31 to 40 (Scratch Spaces and the rename) were added on 2026-11-30, and items 42 to 52 (private networks and T3 Code) were agreed on 2026-12-25.
 
 ## Facts the design rests on
 
@@ -70,7 +70,7 @@ Status: signed off by the Owner on 2026-11-27. Work is tracked in spec issues #2
 49. **Telemetry is off for every tool the template installs** (T3 Code, Tailscale, NetBird, OpenCode, Claude Code), wherever turning it off doesn't break the tool. With Tailscale's logs off, Tailscale support can't debug the server's devices. T3 Code sends usage events by default, so the server runs the official release with `DO_NOT_TRACK=1`, which locks telemetry off over any in-app choice. The Mac guide sets the same for the desktop app.
 50. **The Tailnet and the Private Network reach the same things:** OpenCode, T3 Code, SSH and SFTP. Both hold only the Owner's devices, and each service keeps its own sign-in.
 51. **The Network Space gets nightly snapshots, kept 7 days.** Losing its data would mean reconnecting every device by hand.
-52. **Tailscale, NetBird and T3 Code are optional.** Each has its own switch in `server.nix`, off by default. The Owner signs in to each once, by hand, so no key is stored in this repo.
+52. **Tailscale, NetBird and T3 Code are optional.** Each has its own switch in `server.nix`, off by default. The bootstrap creates the NetBird owner account before the dashboard is public, and joins the Control Space with a one-time key, because devices that sign in interactively expire after 24 hours. The Owner signs in to Tailscale and pairs T3 Code by hand. No key is stored in this repo.
 
 ## Open
 
