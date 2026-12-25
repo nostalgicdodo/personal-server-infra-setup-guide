@@ -2,7 +2,7 @@
 
 The design every server built from this template follows. Terms are defined in [GLOSSARY.md](../GLOSSARY.md). Decisions that are hard to reverse have records in [__this-project/decisions/](../__this-project/decisions/). Facts about a specific hosting plan live in its [Host Adapter](../adapters/).
 
-Status: signed off by the Owner on 2026-11-27. Work is tracked in spec issues #2 and #13. Items 31 to 40 (Scratch Spaces and the rename) were added on 2026-11-30.
+Status: signed off by the Owner on 2026-11-27. Work is tracked in spec issues #2 and #13. Items 31 to 40 (Scratch Spaces and the rename) were added on 2026-11-30, and items 42 to 52 (private networks and T3 Code) were agreed on 2026-12-25.
 
 ## Facts the design rests on
 
@@ -11,8 +11,6 @@ Status: signed off by the Owner on 2026-11-27. Work is tracked in spec issues #2
 - The OpenCode desktop app (Electron-based since 2026) needs macOS 13 or later. Sources: [Homebrew](https://formulae.brew.sh/cask/opencode-desktop), [OpenCode blog](https://dev.to/brendonovich/moving-opencode-desktop-to-electron-4hip).
 - The current Tailscale Mac app needs macOS 13 or later. Source: [Tailscale docs](https://tailscale.com/docs/install/mac.md).
 - Since February 2026, Anthropic has allowed Claude subscription sign-in only in Claude Code and claude.ai. OpenCode 2.2.3 (30 October 2026) added a "Claude Agent" provider that goes through an installed, signed-in Claude Code CLI, so Pro and Max plans work again. Usage limits still apply. Sources (secondary): [AlternativeTo](https://alternativeto.net/news/2026/2/anthropic-officially-bans-using-subscription-authentication-for-third-party-claude-use), [dealroom](https://dealroom.co/news/168710-opencode-brings-claude-subscriptions-back-ten-months-after-anthropic-shu/), [dayverse](https://dayverse.id/en/articles/opencode-reintroduces-claude-subscription-support/).
-- Electron plans to drop macOS 12 in line with Chromium M151. The 13.0 deployment target landed in the Electron 44 line. Sources: [Electron PR #49697](https://releases.electronjs.org/pr/49697), [PR #52286](https://releases.electronjs.org/pr/52286).
-- macOS code signing for Electron apps works only on macOS. Source: [electron-builder](https://www.electron.build/docs/features/multi-platform-build).
 - DNS (Domain Name System) wildcards are allowed only as the leftmost label, and a wildcard TLS (Transport Layer Security) certificate covers exactly one label. Source: RFC 4592. Hostnames allow only letters, digits and hyphens (RFC 1123), and public certificate authorities refuse names with underscores. Labels with hyphens in the third and fourth positions are reserved (RFC 5891).
 
 ## Settled
@@ -34,7 +32,7 @@ Status: signed off by the Owner on 2026-11-27. Work is tracked in spec issues #2
 15. **GitHub access uses a deploy key** generated inside the Control Space and scoped to this repo.
 16. **Agents use Claude from Anthropic.**
 17. **The Control Space runs OpenCode on a Claude subscription.** OpenCode's "Claude Agent" provider (OpenCode 2.2.3 or later) drives a signed-in Claude Code CLI, so Claude Code is installed there too and works as a fallback.
-18. **The Owner may build a custom OpenCode desktop app for an unsupported desktop OS.** The build runs in the Personal Space. It pins the newest Electron that still supports that OS, and the Owner finishes signing and installing it on the desktop.
+18. **Replaced by item 48.** It allowed a custom OpenCode desktop build for an unsupported desktop OS.
 19. **Preview addresses are `<name>--<project>.previews.<domain>`.** `<name>` is a label or a commit hash. One wildcard DNS record pair covers all of them: `*.previews` A and AAAA. Caddy issues a certificate per name when a Preview is added, and every Preview has a password by default.
 20. **File transfer uses SFTP (SSH File Transfer Protocol)** through an SSH port forward to the target Virtual Space. No Virtual Space's SSH port is exposed publicly.
 21. **Staging Site addresses are `<name>--<project>.stagings.<domain>`.** The wildcard pair is `*.stagings` A and AAAA. A client's own subdomain, pointed at the server with a CNAME record, is used when the client asks.
@@ -68,8 +66,11 @@ Status: signed off by the Owner on 2026-11-27. Work is tracked in spec issues #2
     - The Tailscale and NetBird clients only dial out, so they need no public port. Inside the Control Space they use different ports, UDP 41641 and 51820.
 46. **The Private Network uses `10.200.0.0/16`,** set in `server.nix`. NetBird's default range overlaps Tailscale's `100.64.0.0/10`, and Tailscale drops other traffic from that range.
 47. **T3 Code and OpenCode are reached at the Control Space's Private Network address.** T3 Code signs devices in with one-time pairing links, and OpenCode keeps its password. The SSH port forward stays as a fallback.
-48. **No custom desktop builds (2026-12-25).** The Owner's Mac moves to macOS Sequoia (15), which the official OpenCode, T3 Code and Tailscale apps support. This replaces item 18 and spec #13.
-49. **Telemetry is off for every tool the template installs** (T3 Code, Tailscale, NetBird, OpenCode, Claude Code), wherever turning it off doesn't break the tool. With Tailscale's logs off, Tailscale support can't debug the server's devices.
+48. **No custom desktop builds (2026-12-25).** The Owner's Mac moves to macOS Sequoia (15), which the official OpenCode, T3 Code and Tailscale apps support. This replaces item 18 and spec #13. The macOS 12 build was removed from this repo and stays in git history.
+49. **Telemetry is off for every tool the template installs** (T3 Code, Tailscale, NetBird, OpenCode, Claude Code), wherever turning it off doesn't break the tool. With Tailscale's logs off, Tailscale support can't debug the server's devices. T3 Code sends usage events by default, so the server runs the official release with `DO_NOT_TRACK=1`, which locks telemetry off over any in-app choice. The Mac guide sets the same for the desktop app.
+50. **The Tailnet and the Private Network reach the same things:** OpenCode, T3 Code, SSH and SFTP. Both hold only the Owner's devices, and each service keeps its own sign-in.
+51. **The Network Space gets nightly snapshots, kept 7 days.** Losing its data would mean reconnecting every device by hand.
+52. **Tailscale, NetBird and T3 Code are optional.** Each has its own switch in `server.nix`, off by default. The Owner signs in to each once, by hand, so no key is stored in this repo.
 
 ## Open
 
