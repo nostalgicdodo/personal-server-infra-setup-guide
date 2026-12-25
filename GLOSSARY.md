@@ -24,7 +24,7 @@ The one Virtual Space allowed to operate on other Virtual Spaces. It is where AI
 _Avoid_: Control Room (former name), admin space, control panel
 
 **Personal Space**:
-A stateful Virtual Space where the Owner installs and tries anything by hand. It has no powers over other Virtual Spaces.
+A stateful Virtual Space where the Owner installs and tries anything by hand. It has no powers over other Virtual Spaces. There are two: `personal` runs Ubuntu and `personal-nixos` runs NixOS.
 _Avoid_: Scratchpad Room (former name), playground, sandbox, dev box
 
 **Edge Space**:
@@ -34,6 +34,10 @@ _Avoid_: Edge Room (former name), proxy space, gateway
 **Shared Service Space**:
 A Virtual Space whose service other Virtual Spaces use over the network instead of running their own copy. The Edge Space is one.
 _Avoid_: Shared Service Room (former name), common space
+
+**Network Space**:
+The always-on Virtual Space that runs the Private Network's management server.
+_Avoid_: VPN space, NetBird space
 
 **Scratch Space**:
 A throwaway Virtual Space that an agent creates for its own trials and deletes when it's done. Stopping it deletes it, and it is deleted on its own once its Lease runs out.
@@ -58,6 +62,16 @@ _Avoid_: Staging, demo, tunnel
 **Staging Site**:
 A client's site running on the server for review before it goes to the client's production host.
 _Avoid_: Preview, test site, dev site
+
+### Private access
+
+**Private Network**:
+The self-hosted network that joins the Owner's devices to chosen Virtual Spaces, out of reach of the public internet. It is the main private way in.
+_Avoid_: VPN (also describes the Tailnet), mesh, overlay
+
+**Tailnet**:
+The Owner's existing Tailscale network, kept so older setups can reach the server.
+_Avoid_: Private Network, VPN
 
 ### People and places
 

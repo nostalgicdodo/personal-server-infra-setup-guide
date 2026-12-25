@@ -1,5 +1,5 @@
 # Takes a Host with the Host Baseline applied to the state "Incus initialised,
-# Control, Personal and Edge Spaces running". Safe to run again at any point.
+# Control, both Personal and Edge Spaces running". Safe to run again at any point.
 
 say() { printf '==> %s\n' "$*"; }
 
@@ -37,27 +37,37 @@ ensure_api_listener() {
 }
 
 ensure_image() {
-  if ! incus image info "$SPACE_IMAGE_ALIAS" >/dev/null 2>&1; then
-    say "Importing the Virtual Space image $SPACE_IMAGE_ALIAS"
-    incus image import "$SPACE_IMAGE_METADATA" "$SPACE_IMAGE_ROOTFS" --alias "$SPACE_IMAGE_ALIAS"
+  local alias=$1 metadata=$2 rootfs=$3
+  if ! incus image info "$alias" >/dev/null 2>&1; then
+    say "Importing the Virtual Space image $alias"
+    incus image import "$metadata" "$rootfs" --alias "$alias"
   fi
+}
+
+ensure_images() {
+  ensure_image "$SPACE_IMAGE_ALIAS" "$SPACE_IMAGE_METADATA" "$SPACE_IMAGE_ROOTFS"
+  ensure_image "$NIXOS_IMAGE_ALIAS" "$NIXOS_IMAGE_METADATA" "$NIXOS_IMAGE_ROOTFS"
   if ! incus image info "$SPACE_IMAGE_ALIAS" --project spaces >/dev/null 2>&1; then
     incus image copy "$SPACE_IMAGE_ALIAS" local: --target-project spaces --copy-aliases
   fi
 }
 
 ensure_service_space() {
-  local name=$1 cpu=$2 memory=$3
-  shift 3
+  local name=$1 image=$2 cpu=$3 memory=$4
+  shift 4
   if ! space_exists "$name"; then
     say "Creating the $name space"
-    incus init "$SPACE_IMAGE_ALIAS" "$name" \
+    incus init "$image" "$name" \
       -c boot.autostart=true \
       -c limits.cpu="$cpu" \
       -c limits.memory="$memory" \
       -c user.space.sleep=off "$@"
   fi
-  if [ "$(incus list "$name" --format json | jq -r '.[0].status')" != "Running" ]; then
+  if [ "$(incus config get "$name" limits.cpu)" != "$cpu" ] || [ "$(incus config get "$name" limits.memory)" != "$memory" ]; then
+    say "Setting the $name space to $cpu CPUs and $memory RAM"
+    incus config set "$name" limits.cpu="$cpu" limits.memory="$memory"
+  fi
+  if [ "$(incus query "/1.0/instances/$name" | jq -r .status)" != "Running" ]; then
     incus start "$name"
   fi
   wait_for_space "$name"
@@ -183,11 +193,20 @@ print_deploy_key() {
   say "Then sign Claude Code and OpenCode in yourself: see docs/agents.md."
 }
 
+ensure_personal_access() {
+  local name
+  for name in personal personal-nixos; do
+    incus file push "$OWNER_KEYS" "$name/root/.ssh/authorized_keys" --create-dirs --mode 0600
+  done
+}
+
 ensure_api_listener
-ensure_image
-ensure_service_space control 2 4GiB -d "eth0,ipv4.address=$CONTROL_ADDRESS"
-ensure_service_space personal 2 4GiB
-ensure_service_space edge 1 1GiB -d "eth0,ipv4.address=$EDGE_ADDRESS"
+ensure_images
+ensure_service_space control "$SPACE_IMAGE_ALIAS" 4 8GiB -d "eth0,ipv4.address=$CONTROL_ADDRESS"
+ensure_service_space personal "$SPACE_IMAGE_ALIAS" 2 4GiB
+ensure_service_space personal-nixos "$NIXOS_IMAGE_ALIAS" 2 4GiB
+ensure_service_space edge "$SPACE_IMAGE_ALIAS" 2 2GiB -d "eth0,ipv4.address=$EDGE_ADDRESS"
+ensure_personal_access
 ensure_edge
 ensure_control_access
 ensure_agents

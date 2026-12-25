@@ -1,0 +1,47 @@
+#!/bin/bash
+# Points the macOS 12 OpenCode build at the Control Space's OpenCode through an SSH port forward. Usage: bash connect-mac [port]
+set -euo pipefail
+
+USER_NAME=opencode
+DATA_DIR="$HOME/Library/Application Support/ai.opencode.desktop"
+CONFIG="$DATA_DIR/remote-server.json"
+
+fail() { echo "connect-mac: $*" >&2; exit 1; }
+
+json_string() {
+  local s=${1//\\/\\\\}
+  s=${s//\"/\\\"}
+  printf '"%s"' "$s"
+}
+
+[ $# -le 1 ] || fail "usage: bash connect-mac [port]"
+port=${1:-4096}
+[[ $port =~ ^[0-9]+$ ]] && [ "$port" -ge 1 ] && [ "$port" -le 65535 ] || fail "$port is not a port number"
+[ "$(uname -s)" = Darwin ] || fail "run this on the Mac"
+url="http://127.0.0.1:$port"
+
+status() {
+  printf 'Authorization: Basic %s\n' "$(printf '%s:%s' "$USER_NAME" "$1" | base64 | tr -d '\n')" |
+    curl -s -m 10 -o /dev/null -w '%{http_code}' -H @- "$url/api/config" || true
+}
+
+case $(status "") in
+  401) ;;
+  000) fail "nothing answers on $url. Open the port forward first: ssh -N -J owner@your-server -L $port:127.0.0.1:4096 root@10.150.0.3" ;;
+  *) fail "$url doesn't look like a password-protected OpenCode server" ;;
+esac
+
+[ -t 0 ] && printf 'OpenCode server password (incus exec control -- cat /etc/opencode/env on the Host): ' >&2
+IFS= read -rs password || true
+[ -t 0 ] && echo >&2
+[ -n "$password" ] || fail "no password given"
+[[ $password != *[[:cntrl:]]* ]] || fail "the password contains control characters"
+
+[ "$(status "$password")" = 200 ] || fail "the server at $url refused that password"
+
+mkdir -p "$DATA_DIR"
+umask 077
+printf '{"url":%s,"password":%s}\n' "$(json_string "$url")" "$(json_string "$password")" >"$CONFIG.tmp"
+mv "$CONFIG.tmp" "$CONFIG"
+
+echo "OpenCode now uses the server at $url and starts no server of its own. Quit and reopen OpenCode if it's running."
